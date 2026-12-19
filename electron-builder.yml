@@ -1,0 +1,42 @@
+appId: com.skydive.desktop
+productName: Skydive
+copyright: Copyright © 2026 Skydive Desktop
+directories:
+  output: release
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+win:
+  requestedExecutionLevel: requireAdministrator
+  target:
+    - target: nsis
+      arch:
+        - x64
+        - arm64
+    - target: portable
+      arch:
+        - x64
+  artifactName: "${productName}-Setup-${version}-${arch}.${ext}"
+  # Windows Authenticode code signing (reduces SmartScreen warnings):
+  # Provide CSC_LINK (base64 PFX or path) and CSC_KEY_PASSWORD as environment secrets.
+  # signingHashAlgorithms:
+  #   - sha256
+  # signAndEditExecutable: true
+  # certificateSubjectName: "Your Company Name"
+  # rfc3161TimeStampServer: http://timestamp.digicert.com
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Skydive
+# Auto-updater (electron-updater): uncomment and point to your GitHub repo or generic feed.
+# publish:
+#   - provider: github
+#     owner: YOUR_GITHUB_USERNAME
+#     repo: YOUR_SKYDIVE_REPO
+#   - provider: generic
+#     url: https://your-update-host.example.com/skydive/

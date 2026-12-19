@@ -1,0 +1,6 @@
+{
+  "name": "Skydive Desktop",
+  "description": "Windows desktop voice and screen-sharing AI overlay with always-on-top controls, custom global keyboard shortcuts, and full window transparency.",
+  "requestFramePermissions": ["microphone", "display-capture"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
