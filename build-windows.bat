@@ -64,10 +64,6 @@ if errorlevel 1 (
 )
 
 echo.
-echo [2.5/3] Verifying and repairing codebase syntax...
-node -e "try { const fs = require('fs'); const appPath = 'src/App.tsx'; if (fs.existsSync(appPath)) { let c = fs.readFileSync(appPath, 'utf8'); c = c.replace(/godAutonomy:\s*[^,\r\n]+/, 'godAutonomy: ' + String.fromCharCode(34) + 'confirm_destructive' + String.fromCharCode(34)); fs.writeFileSync(appPath, c, 'utf8'); console.log('[OK] src/App.tsx verified.'); } const hookPath = 'src/hooks/useSkydiveSession.ts'; if (fs.existsSync(hookPath)) { let h = fs.readFileSync(hookPath, 'utf8'); if (h.includes('-eq') || h.includes('actionType -eq')) { h = h.replace(/requiresApproval[\s\S]*?actionType\s*-eq[^\r\n]*/g, 'requiresApproval: settingsRef.current.requireActionApproval !== false || settingsRef.current.godAutonomy !== ' + String.fromCharCode(34) + 'full_auto' + String.fromCharCode(34) + ' || Boolean(args.highStakes),'); fs.writeFileSync(hookPath, h, 'utf8'); console.log('[OK] src/hooks/useSkydiveSession.ts repaired.'); } else { console.log('[OK] src/hooks/useSkydiveSession.ts is clean.'); } } } catch(e) { console.error('[WARN] Auto-repair note:', e); }"
-
-echo.
 echo [3/3] Building Skydive Desktop (.exe installer + portable)...
 echo Note: If Windows asks about symlinks, right-click build-windows.bat and choose "Run as administrator".
 echo.
