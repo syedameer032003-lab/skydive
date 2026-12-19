@@ -457,7 +457,7 @@ export const OfficeAndFilesPanel: React.FC<OfficeAndFilesPanelProps> = ({
           <button
             type="button"
             onClick={sendContextToSkydive}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-[#021409]"
           >
             <Send className="w-3.5 h-3.5" />
             Send to Skydive
@@ -495,7 +495,7 @@ export const OfficeAndFilesPanel: React.FC<OfficeAndFilesPanelProps> = ({
       {/* Active Office & Explorer Context Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-[#131924] border border-white/10 rounded-xl p-3.5 space-y-1">
-          <div className="flex items-center gap-2 text-xs font-medium text-sky-300">
+          <div className="flex items-center gap-2 text-xs font-medium text-emerald-300">
             <FileText className="w-3.5 h-3.5" />
             Word
           </div>
@@ -554,7 +554,7 @@ export const OfficeAndFilesPanel: React.FC<OfficeAndFilesPanelProps> = ({
         </div>
 
         <div className="bg-[#131924] border border-white/10 rounded-xl p-3.5 space-y-1">
-          <div className="flex items-center gap-2 text-xs font-medium text-indigo-300">
+          <div className="flex items-center gap-2 text-xs font-medium text-emerald-300">
             <FolderOpen className="w-3.5 h-3.5" />
             Explorer Selection
           </div>
@@ -594,7 +594,7 @@ export const OfficeAndFilesPanel: React.FC<OfficeAndFilesPanelProps> = ({
               onClick={() => setSubTab(tab.id)}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 border-b-2 transition-colors ${
                 subTab === tab.id
-                  ? "text-sky-300 border-sky-400"
+                  ? "text-emerald-300 border-emerald-400"
                   : "text-slate-400 border-transparent hover:text-slate-200"
               }`}
             >
@@ -629,7 +629,7 @@ export const OfficeAndFilesPanel: React.FC<OfficeAndFilesPanelProps> = ({
                   if (d?.text !== undefined) setWordOutput(d.text);
                   if (typeof d?.trackRevisions === "boolean") setWordTrackChanges(d.trackRevisions);
                 }}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30"
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30"
               >
                 Read Active Doc
               </button>
@@ -730,7 +730,7 @@ export const OfficeAndFilesPanel: React.FC<OfficeAndFilesPanelProps> = ({
                     }
                   )
                 }
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 disabled:opacity-50"
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-[#021409] disabled:opacity-50"
               >
                 Insert Text
               </button>
@@ -933,7 +933,7 @@ export const OfficeAndFilesPanel: React.FC<OfficeAndFilesPanelProps> = ({
                     }
                   )
                 }
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950"
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-[#021409]"
               >
                 Write Range &amp; Verify
               </button>
@@ -1163,7 +1163,7 @@ export const OfficeAndFilesPanel: React.FC<OfficeAndFilesPanelProps> = ({
                     }
                   )
                 }
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950"
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-[#021409]"
               >
                 Add Slide
               </button>
@@ -1280,13 +1280,13 @@ export const OfficeAndFilesPanel: React.FC<OfficeAndFilesPanelProps> = ({
             }}
             className={`rounded-xl border-2 border-dashed p-5 transition-colors ${
               isDragging
-                ? "border-sky-400 bg-sky-500/10"
+                ? "border-emerald-400 bg-emerald-500/10"
                 : "border-white/15 bg-[#131924]"
             }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
-                <Upload className="w-5 h-5 text-sky-400 shrink-0" />
+                <Upload className="w-5 h-5 text-emerald-400 shrink-0" />
                 <div>
                   <div className="text-sm font-medium text-slate-100">
                     Quick Browser Inspector &amp; Converter
@@ -1296,7 +1296,7 @@ export const OfficeAndFilesPanel: React.FC<OfficeAndFilesPanelProps> = ({
                   </div>
                 </div>
               </div>
-              <label className="px-3 py-1.5 rounded-lg text-xs font-medium bg-sky-500 hover:bg-sky-400 text-slate-950 cursor-pointer">
+              <label className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-500 hover:bg-emerald-400 text-[#021409] cursor-pointer">
                 Choose File
                 <input
                   type="file"
@@ -1335,7 +1335,7 @@ export const OfficeAndFilesPanel: React.FC<OfficeAndFilesPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => handleBrowserConvert("csv2json")}
-                        className="px-2.5 py-1 rounded text-xs font-medium bg-sky-500/20 text-sky-300 border border-sky-500/30"
+                        className="px-2.5 py-1 rounded text-xs font-medium bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
                       >
                         CSV → JSON
                       </button>
@@ -1399,7 +1399,7 @@ export const OfficeAndFilesPanel: React.FC<OfficeAndFilesPanelProps> = ({
           <div className="bg-[#131924] border border-white/10 rounded-xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-                <Wrench className="w-4 h-4 text-sky-400" />
+                <Wrench className="w-4 h-4 text-emerald-400" />
                 Windows Local File Engine
               </div>
               <div className="flex flex-wrap items-center gap-2 text-[11px]">
@@ -1420,7 +1420,7 @@ export const OfficeAndFilesPanel: React.FC<OfficeAndFilesPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => void detectTools()}
-                    className="text-sky-400 hover:text-sky-300"
+                    className="text-emerald-400 hover:text-emerald-300"
                   >
                     Detect CLI tools
                   </button>
@@ -1452,7 +1452,7 @@ export const OfficeAndFilesPanel: React.FC<OfficeAndFilesPanelProps> = ({
                 onClick={() =>
                   void runFileEngine({ operation: "inspect", path: filePath.trim() })
                 }
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 disabled:opacity-50"
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-[#021409] disabled:opacity-50"
               >
                 Inspect Path
               </button>
@@ -1596,7 +1596,7 @@ export const OfficeAndFilesPanel: React.FC<OfficeAndFilesPanelProps> = ({
                     }
                   )
                 }
-                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30 disabled:opacity-50"
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 disabled:opacity-50"
               >
                 .docx Replace
               </button>
@@ -1715,7 +1715,7 @@ export const OfficeAndFilesPanel: React.FC<OfficeAndFilesPanelProps> = ({
               <button
                 type="button"
                 onClick={() => onSendToChat(pipe.prompt)}
-                className="self-start inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30"
+                className="self-start inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30"
               >
                 <Play className="w-3 h-3" />
                 Run Guided Pipeline

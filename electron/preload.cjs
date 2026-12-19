@@ -36,12 +36,23 @@ contextBridge.exposeInMainWorld("skydiveDesktop", {
   getClipboardHistory: () => ipcRenderer.invoke("skydive:get-clipboard-history"),
   clearClipboardHistory: () => ipcRenderer.invoke("skydive:clear-clipboard-history"),
   setPermissionRules: (rules) => ipcRenderer.invoke("skydive:set-permission-rules", rules),
+  setControlPermissions: (perms) =>
+    ipcRenderer.invoke("skydive:set-control-permissions", perms),
   setTakeoverMonitor: (enabled) =>
     ipcRenderer.invoke("skydive:set-takeover-monitor", enabled),
   releaseAllInputs: () => ipcRenderer.invoke("skydive:release-all-inputs"),
   getInputDiagnostics: () => ipcRenderer.invoke("skydive:get-input-diagnostics"),
   setInputConfig: (patch) => ipcRenderer.invoke("skydive:set-input-config", patch),
   setAiCursorConfig: (cfg) => ipcRenderer.invoke("skydive:set-ai-cursor-config", cfg),
+  setIgnoreMouseDynamic: (ignore) => ipcRenderer.send("skydive:set-ignore-mouse-dynamic", Boolean(ignore)),
+  fitOverlayBounds: (opts) => ipcRenderer.send("skydive:fit-overlay-bounds", opts),
+  calibrateMouse: (opts) => ipcRenderer.invoke("skydive:calibrate-mouse", opts),
+  listInstalledApps: (opts) => ipcRenderer.invoke("skydive:list-installed-apps", opts),
+  launchApp: (opts) => ipcRenderer.invoke("skydive:launch-app", opts),
+  setDesktopAnnotations: (annotations) =>
+    ipcRenderer.invoke("skydive:set-desktop-annotations", annotations),
+  setGhostTarget: (ghost) => ipcRenderer.invoke("skydive:set-ghost-target", ghost),
+  clearDesktopOverlay: () => ipcRenderer.invoke("skydive:clear-desktop-overlay"),
   registerShortcuts: (shortcutMap) => ipcRenderer.invoke("skydive:register-shortcuts", shortcutMap),
   setPreferredSource: (sourceId) => ipcRenderer.invoke("skydive:set-preferred-source", sourceId),
   setCaptureLoopbackDisabled: (disabled) =>

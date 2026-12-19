@@ -288,11 +288,15 @@ function Handle-OfficeRequest($req) {
       }
       $rCount = $rows.Count
       $cCount = 0
-      foreach ($r in $rows) { if ($r.Count -gt $cCount) { $cCount = $r.Count } }
+      foreach ($r in $rows) { if ($null -ne $r -and $r.Count -gt $cCount) { $cCount = $r.Count } }
+      if ($cCount -le 0) {
+        return @{ ok = $false; message = "Rows must contain at least one column." }
+      }
       $arr = New-Object 'object[,]' $rCount, $cCount
       for ($r = 0; $r -lt $rCount; $r++) {
         for ($c = 0; $c -lt $cCount; $c++) {
-          $arr[$r, $c] = if ($c -lt $rows[$r].Count) { $rows[$r][$c] } else { "" }
+          $rowItem = $rows[$r]
+          $arr[$r, $c] = if ($null -ne $rowItem -and $c -lt $rowItem.Count) { $rowItem[$c] } else { "" }
         }
       }
       $startCell = $ws.Range($addr).Cells.Item(1, 1)
@@ -371,7 +375,7 @@ function Handle-OfficeRequest($req) {
           }
         }
         $notes = ""
-        try { $notes = "$($sl.NotesPage.Shapes.Placeholders(2).TextFrame.TextRange.Text)".Trim() } catch {}
+        try { $notes = "$($sl.NotesPage.Shapes.Placeholders.Item(2).TextFrame.TextRange.Text)".Trim() } catch {}
         $slidesOut += @{
           index = [int]$sl.SlideIndex
           title = if ($texts.Count -gt 0) { $texts[0] } else { "(Slide $($sl.SlideIndex))" }
@@ -437,6 +441,9 @@ function Handle-OfficeRequest($req) {
     if ($op -eq "replaceText") {
       $find = "$($a.find)"
       $rep = "$($a.replace)"
+      if (-not $find) {
+        return @{ ok = $false; message = "Search text is required." }
+      }
       $count = 0
       foreach ($sl in $pres.Slides) {
         foreach ($sh in $sl.Shapes) {
@@ -458,10 +465,12 @@ function Handle-OfficeRequest($req) {
         $pres.SlideShowSettings.Run() | Out-Null
         return @{ ok = $true; message = "Started slide show." }
       }
-      if ($pres.SlideShowWindow) {
-        if ($act -eq "next") { $pres.SlideShowWindow.View.Next() }
-        elseif ($act -eq "prev") { $pres.SlideShowWindow.View.Previous() }
-        elseif ($act -eq "stop") { $pres.SlideShowWindow.View.Exit() }
+      $ssw = $null
+      try { $ssw = $pres.SlideShowWindow } catch { $ssw = $null }
+      if ($null -ne $ssw) {
+        if ($act -eq "next") { $ssw.View.Next() }
+        elseif ($act -eq "prev") { $ssw.View.Previous() }
+        elseif ($act -eq "stop") { $ssw.View.Exit() }
         return @{ ok = $true; message = "Slide show action '$act' executed." }
       }
       return @{ ok = $false; message = "Slide show is not currently running." }
@@ -533,7 +542,7 @@ function resetOfficeWorker() {
 
 function ensureOfficeWorker() {
   if (process.platform !== "win32") return null;
-  if (staWorker && !staWorker.killed) return staWorker;
+  if (staWorker && !staWorker.killed && staWorker.exitCode === null) return staWorker;
 
   const encoded = Buffer.from(WARM_OFFICE_WORKER_SCRIPT, "utf16le").toString("base64");
   const child = spawn(
@@ -565,6 +574,21 @@ function ensureOfficeWorker() {
         // Ignore malformed frame
       }
     }
+  });
+
+  // Drain stderr so COM warnings never fill the pipe buffer and stall the worker
+  child.stderr.resume();
+
+  child.on("error", (err) => {
+    staWorker = null;
+    for (const entry of staPending.values()) {
+      clearTimeout(entry.timer);
+      entry.resolve({
+        ok: false,
+        message: err instanceof Error ? err.message : "Failed to start Office COM worker.",
+      });
+    }
+    staPending.clear();
   });
 
   child.on("exit", () => {

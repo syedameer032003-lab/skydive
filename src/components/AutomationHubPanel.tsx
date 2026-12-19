@@ -1,11 +1,14 @@
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AppWindow,
   Brain,
   Clipboard,
   Copy,
+  ExternalLink,
+  LayoutGrid,
   Play,
   Plus,
+  RefreshCw,
   Search,
   ShieldBan,
   Trash2,
@@ -14,6 +17,7 @@ import {
 import type {
   AppContextRule,
   ClipboardHistoryItem,
+  GodToolName,
   MemoryEntry,
   PermissionRule,
   VoiceMacro,
@@ -42,9 +46,34 @@ interface AutomationHubPanelProps {
   onCopyClipboardItem: (text: string) => void;
   onClearClipboardHistory: () => void;
   onRefreshClipboardHistory: () => void;
+  requestedSubTab?: HubSubTab;
+  requestNonce?: number;
 }
 
-type HubSubTab = "memory" | "macros" | "context" | "permissions" | "clipboard";
+export type HubSubTab = "apps" | "memory" | "macros" | "context" | "permissions" | "clipboard";
+
+interface InstalledAppEntry {
+  id: string;
+  name: string;
+  category: string;
+  launchTarget: string;
+  running: boolean;
+  installed?: boolean;
+  processHint?: string;
+  source: "catalog" | "startmenu";
+}
+
+const APP_CATEGORIES = [
+  "All",
+  "Running",
+  "Browsers",
+  "Productivity",
+  "Dev",
+  "Communication",
+  "Media",
+  "System",
+  "Installed",
+];
 
 export const AutomationHubPanel: React.FC<AutomationHubPanelProps> = ({
   memories,
@@ -67,8 +96,138 @@ export const AutomationHubPanel: React.FC<AutomationHubPanelProps> = ({
   onCopyClipboardItem,
   onClearClipboardHistory,
   onRefreshClipboardHistory,
+  requestedSubTab,
+  requestNonce,
 }) => {
-  const [subTab, setSubTab] = useState<HubSubTab>("memory");
+  const [subTab, setSubTab] = useState<HubSubTab>(requestedSubTab || "apps");
+
+  useEffect(() => {
+    if (requestedSubTab) {
+      setSubTab(requestedSubTab);
+    }
+  }, [requestedSubTab, requestNonce]);
+
+  // Installed apps launcher state
+  const [apps, setApps] = useState<InstalledAppEntry[]>([]);
+  const [appsLoading, setAppsLoading] = useState(false);
+  const [appsQuery, setAppsQuery] = useState("");
+  const [appsCategory, setAppsCategory] = useState("All");
+  const [appsStatus, setAppsStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busyAppId, setBusyAppId] = useState<string | null>(null);
+  const [bridgeAvailable, setBridgeAvailable] = useState(true);
+
+  const loadApps = useCallback(async (forceRefresh = false) => {
+    const bridge = window.skydiveDesktop;
+    if (!bridge?.listInstalledApps) {
+      setBridgeAvailable(false);
+      setApps([]);
+      return;
+    }
+    setBridgeAvailable(true);
+    setAppsLoading(true);
+    try {
+      const res = await bridge.listInstalledApps({ forceRefresh });
+      if (res.ok && Array.isArray(res.apps)) {
+        setApps(res.apps);
+      } else {
+        setAppsStatus({ ok: false, text: "Could not scan installed Windows apps." });
+      }
+    } catch (err) {
+      setAppsStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : "Failed to load installed apps.",
+      });
+    } finally {
+      setAppsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (subTab === "apps") {
+      void loadApps(false);
+    }
+  }, [subTab, loadApps]);
+
+  const handleLaunchApp = async (
+    target: string,
+    id: string,
+    forceNew = false,
+    appEntry?: InstalledAppEntry
+  ) => {
+    const bridge = window.skydiveDesktop;
+    if (!bridge) {
+      setAppsStatus({ ok: false, text: "Launching apps requires the Skydive Windows desktop app." });
+      return;
+    }
+    setBusyAppId(id);
+    setAppsStatus(null);
+    try {
+      if (!forceNew && appEntry?.running && appEntry.source === "startmenu") {
+        const focusRes = await bridge.executeDesktopAction({
+          actionType: "focusWindow",
+          textOrKeys: appEntry.processHint || appEntry.name,
+        });
+        if (focusRes.ok) {
+          setAppsStatus({ ok: true, text: focusRes.message || `Switched to ${appEntry.name}.` });
+          return;
+        }
+      }
+      const res = bridge.launchApp
+        ? await bridge.launchApp({ target, focusIfRunning: !forceNew, forceNew })
+        : await bridge.executeDesktopAction({ actionType: "launch", textOrKeys: target });
+      setAppsStatus({ ok: res.ok, text: res.message || (res.ok ? `Opened ${target}.` : "Launch failed.") });
+      if (res.ok) {
+        setTimeout(() => void loadApps(true), 1200);
+      }
+    } catch (err) {
+      setAppsStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : "Launch failed.",
+      });
+    } finally {
+      setBusyAppId(null);
+    }
+  };
+
+  const handleSnapApp = async (app: InstalledAppEntry, windowMode: "left" | "right" | "maximize") => {
+    const bridge = window.skydiveDesktop;
+    if (!bridge) return;
+    setBusyAppId(`${app.id}:${windowMode}`);
+    try {
+      const res = await bridge.executeGodAction({
+        toolName: "manageProcess" as GodToolName,
+        args: {
+          operation: "windowState",
+          windowMode,
+          target: app.processHint || app.name,
+        },
+      });
+      setAppsStatus({ ok: res.ok, text: res.message || `Applied ${windowMode} to ${app.name}.` });
+    } catch (err) {
+      setAppsStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : "Window snap failed.",
+      });
+    } finally {
+      setBusyAppId(null);
+    }
+  };
+
+  const filteredApps = useMemo(() => {
+    const q = appsQuery.trim().toLowerCase();
+    return apps.filter((a) => {
+      if (appsCategory === "Running" && !a.running) return false;
+      if (appsCategory !== "All" && appsCategory !== "Running" && a.category !== appsCategory) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        a.name.toLowerCase().includes(q) ||
+        a.category.toLowerCase().includes(q) ||
+        (a.processHint || "").toLowerCase().includes(q)
+      );
+    });
+  }, [apps, appsCategory, appsQuery]);
 
   // Memory form
   const [memCat, setMemCat] = useState<MemoryEntry["category"]>("fact");
@@ -94,6 +253,7 @@ export const AutomationHubPanel: React.FC<AutomationHubPanelProps> = ({
   const [clipSearch, setClipSearch] = useState("");
 
   const tabs: Array<{ id: HubSubTab; label: string; icon: React.ReactNode }> = [
+    { id: "apps", label: "Apps", icon: <LayoutGrid className="h-3.5 w-3.5" /> },
     { id: "memory", label: "Memory", icon: <Brain className="h-3.5 w-3.5" /> },
     { id: "macros", label: "Voice Macros", icon: <Workflow className="h-3.5 w-3.5" /> },
     { id: "context", label: "App Modes", icon: <AppWindow className="h-3.5 w-3.5" /> },
@@ -150,7 +310,7 @@ export const AutomationHubPanel: React.FC<AutomationHubPanelProps> = ({
             onClick={() => setSubTab(t.id)}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
               subTab === t.id
-                ? "border-sky-400/50 bg-sky-500/20 text-sky-100"
+                ? "border-emerald-400/50 bg-emerald-500/20 text-emerald-100"
                 : "border-white/10 bg-white/5 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
             }`}
           >
@@ -159,6 +319,166 @@ export const AutomationHubPanel: React.FC<AutomationHubPanelProps> = ({
           </button>
         ))}
       </div>
+
+      {subTab === "apps" && (
+        <div className="space-y-3">
+          <div className="text-xs text-zinc-400">
+            Launch, switch to, or snap any installed Windows desktop or Microsoft Store app. Opening a running app focuses its existing window instead of spawning duplicates.
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[180px]">
+              <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-zinc-500" />
+              <input
+                value={appsQuery}
+                onChange={(e) => setAppsQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && appsQuery.trim()) {
+                    void handleLaunchApp(appsQuery.trim(), "__custom__");
+                  }
+                }}
+                placeholder="Search apps or enter app name / path / URL..."
+                className="w-full rounded-lg border border-white/15 bg-[#031108] pl-8 pr-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500"
+              />
+            </div>
+            {appsQuery.trim() && (
+              <button
+                type="button"
+                disabled={busyAppId === "__custom__"}
+                onClick={() => void handleLaunchApp(appsQuery.trim(), "__custom__")}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/40 bg-emerald-500/20 px-2.5 py-1.5 text-xs font-medium text-emerald-100 hover:bg-emerald-500/30 disabled:opacity-50"
+              >
+                <ExternalLink className="h-3.5 w-3.5" /> Open
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={appsLoading}
+              onClick={() => void loadApps(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-white/10 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${appsLoading ? "animate-spin" : ""}`} /> Refresh
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-1">
+            {APP_CATEGORIES.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setAppsCategory(cat)}
+                className={`rounded-md border px-2 py-1 text-[11px] transition ${
+                  appsCategory === cat
+                    ? "border-emerald-400/50 bg-emerald-500/20 text-emerald-100"
+                    : "border-white/10 bg-white/[0.03] text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
+                }`}
+              >
+                {cat}
+                {cat === "Running" && apps.some((a) => a.running)
+                  ? ` (${apps.filter((a) => a.running).length})`
+                  : ""}
+              </button>
+            ))}
+          </div>
+
+          {appsStatus && (
+            <div
+              className={`rounded-lg border px-3 py-1.5 text-[11px] ${
+                appsStatus.ok
+                  ? "border-emerald-400/35 bg-emerald-500/10 text-emerald-200"
+                  : "border-rose-400/35 bg-rose-500/10 text-rose-200"
+              }`}
+            >
+              {appsStatus.text}
+            </div>
+          )}
+
+          {!bridgeAvailable ? (
+            <div className="rounded-xl border border-dashed border-white/10 p-4 text-center text-xs text-zinc-500">
+              Installed app discovery and smart launching require the Skydive Windows desktop app.
+            </div>
+          ) : appsLoading && apps.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-white/10 p-4 text-center text-xs text-zinc-400">
+              Scanning installed Start Menu and desktop apps...
+            </div>
+          ) : filteredApps.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-white/10 p-4 text-center text-xs text-zinc-500">
+              No matching apps found. Press Enter to try launching "{appsQuery.trim()}" directly.
+            </div>
+          ) : (
+            <div className="max-h-[340px] space-y-1.5 overflow-y-auto pr-1">
+              {filteredApps.map((app) => (
+                <div
+                  key={app.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2"
+                >
+                  <div className="min-w-0 flex items-center gap-2">
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        app.running ? "bg-emerald-400" : "bg-zinc-600"
+                      }`}
+                      title={app.running ? "Running" : "Not running"}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-xs font-medium text-zinc-100">{app.name}</span>
+                        <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-zinc-300">
+                          {app.category}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {app.running && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleSnapApp(app, "left")}
+                          disabled={busyAppId === `${app.id}:left`}
+                          className="rounded border border-white/15 bg-white/5 px-1.5 py-1 text-[10px] text-zinc-300 hover:bg-white/10 disabled:opacity-50"
+                          title="Snap left"
+                        >
+                          L
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleSnapApp(app, "right")}
+                          disabled={busyAppId === `${app.id}:right`}
+                          className="rounded border border-white/15 bg-white/5 px-1.5 py-1 text-[10px] text-zinc-300 hover:bg-white/10 disabled:opacity-50"
+                          title="Snap right"
+                        >
+                          R
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleSnapApp(app, "maximize")}
+                          disabled={busyAppId === `${app.id}:maximize`}
+                          className="rounded border border-white/15 bg-white/5 px-1.5 py-1 text-[10px] text-zinc-300 hover:bg-white/10 disabled:opacity-50"
+                          title="Maximize"
+                        >
+                          Max
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busyAppId === app.id}
+                      onClick={() => void handleLaunchApp(app.launchTarget, app.id, false, app)}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-50 ${
+                        app.running
+                          ? "border-cyan-400/40 bg-cyan-500/15 text-cyan-100 hover:bg-cyan-500/25"
+                          : "border-emerald-400/40 bg-emerald-500/15 text-emerald-100 hover:bg-emerald-500/25"
+                      }`}
+                    >
+                      <Play className="h-3 w-3" /> {app.running ? "Focus" : "Open"}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {subTab === "memory" && (
         <div className="space-y-3">
@@ -170,7 +490,7 @@ export const AutomationHubPanel: React.FC<AutomationHubPanelProps> = ({
               <select
                 value={memCat}
                 onChange={(e) => setMemCat(e.target.value as MemoryEntry["category"])}
-                className="rounded-lg border border-white/15 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-100"
+                className="rounded-lg border border-white/15 bg-[#031108] px-2 py-1.5 text-xs text-zinc-100"
               >
                 <option value="fact">Fact</option>
                 <option value="contact">Contact</option>
@@ -181,7 +501,7 @@ export const AutomationHubPanel: React.FC<AutomationHubPanelProps> = ({
                 value={memKey}
                 onChange={(e) => setMemKey(e.target.value)}
                 placeholder="Label (e.g. Boss Email, Tone)"
-                className="flex-1 rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500"
+                className="flex-1 rounded-lg border border-white/15 bg-[#031108] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500"
               />
             </div>
             <div className="flex gap-2">
@@ -189,12 +509,12 @@ export const AutomationHubPanel: React.FC<AutomationHubPanelProps> = ({
                 value={memVal}
                 onChange={(e) => setMemVal(e.target.value)}
                 placeholder="Value (e.g. Keep emails short and friendly)"
-                className="flex-1 rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500"
+                className="flex-1 rounded-lg border border-white/15 bg-[#031108] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500"
               />
               <button
                 type="button"
                 onClick={handleSaveMemory}
-                className="inline-flex items-center gap-1 rounded-lg border border-sky-400/40 bg-sky-500/20 px-3 py-1.5 text-xs font-medium text-sky-100 hover:bg-sky-500/30"
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/40 bg-emerald-500/20 px-3 py-1.5 text-xs font-medium text-emerald-100 hover:bg-emerald-500/30"
               >
                 <Plus className="h-3.5 w-3.5" /> Save
               </button>
@@ -249,13 +569,13 @@ export const AutomationHubPanel: React.FC<AutomationHubPanelProps> = ({
                 value={macroName}
                 onChange={(e) => setMacroName(e.target.value)}
                 placeholder="Macro name (e.g. Morning Focus)"
-                className="rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500"
+                className="rounded-lg border border-white/15 bg-[#031108] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500"
               />
               <input
                 value={macroTrigger}
                 onChange={(e) => setMacroTrigger(e.target.value)}
                 placeholder='Voice phrase (e.g. "start morning routine")'
-                className="rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500"
+                className="rounded-lg border border-white/15 bg-[#031108] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500"
               />
             </div>
             <textarea
@@ -263,12 +583,12 @@ export const AutomationHubPanel: React.FC<AutomationHubPanelProps> = ({
               value={macroStepsText}
               onChange={(e) => setMacroStepsText(e.target.value)}
               placeholder={"One step per line, e.g.\noffline: open vscode\noffline: mute\nSummarize my unread emails and today's calendar"}
-              className="w-full rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-1.5 font-mono text-[11px] text-zinc-100 placeholder:text-zinc-500"
+              className="w-full rounded-lg border border-white/15 bg-[#031108] px-2.5 py-1.5 font-mono text-[11px] text-zinc-100 placeholder:text-zinc-500"
             />
             <button
               type="button"
               onClick={handleSaveMacro}
-              className="inline-flex items-center gap-1 rounded-lg border border-sky-400/40 bg-sky-500/20 px-3 py-1.5 text-xs font-medium text-sky-100 hover:bg-sky-500/30"
+              className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/40 bg-emerald-500/20 px-3 py-1.5 text-xs font-medium text-emerald-100 hover:bg-emerald-500/30"
             >
               <Plus className="h-3.5 w-3.5" /> Save Voice Macro
             </button>
@@ -322,7 +642,7 @@ export const AutomationHubPanel: React.FC<AutomationHubPanelProps> = ({
           {activeForegroundApp && (
             <div className="rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-[11px] text-zinc-300">
               Active app:{" "}
-              <span className="font-mono text-sky-300">
+              <span className="font-mono text-emerald-300">
                 {activeForegroundApp.processName || "unknown"}
               </span>
               {activeForegroundApp.title ? ` — ${activeForegroundApp.title}` : ""}
@@ -337,12 +657,12 @@ export const AutomationHubPanel: React.FC<AutomationHubPanelProps> = ({
                 value={ctxMatch}
                 onChange={(e) => setCtxMatch(e.target.value)}
                 placeholder="Match app (e.g. Code, Excel, Outlook)"
-                className="flex-1 rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500"
+                className="flex-1 rounded-lg border border-white/15 bg-[#031108] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500"
               />
               <select
                 value={ctxProfile}
                 onChange={(e) => setCtxProfile(e.target.value as WorkflowProfileId)}
-                className="rounded-lg border border-white/15 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-100"
+                className="rounded-lg border border-white/15 bg-[#031108] px-2 py-1.5 text-xs text-zinc-100"
               >
                 <option value="general">General</option>
                 <option value="coding">Coding</option>
@@ -355,7 +675,7 @@ export const AutomationHubPanel: React.FC<AutomationHubPanelProps> = ({
                 value={ctxNote}
                 onChange={(e) => setCtxNote(e.target.value)}
                 placeholder="Extra hint (e.g. Prefer TypeScript diffs & concise answers)"
-                className="flex-1 rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500"
+                className="flex-1 rounded-lg border border-white/15 bg-[#031108] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500"
               />
               <button
                 type="button"
@@ -370,7 +690,7 @@ export const AutomationHubPanel: React.FC<AutomationHubPanelProps> = ({
                   setCtxMatch("");
                   setCtxNote("");
                 }}
-                className="inline-flex items-center gap-1 rounded-lg border border-sky-400/40 bg-sky-500/20 px-3 py-1.5 text-xs font-medium text-sky-100 hover:bg-sky-500/30"
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/40 bg-emerald-500/20 px-3 py-1.5 text-xs font-medium text-emerald-100 hover:bg-emerald-500/30"
               >
                 <Plus className="h-3.5 w-3.5" /> Add
               </button>
@@ -388,11 +708,11 @@ export const AutomationHubPanel: React.FC<AutomationHubPanelProps> = ({
                     type="checkbox"
                     checked={rule.enabled}
                     onChange={() => onToggleAppContextRule(rule.id)}
-                    className="mt-0.5 accent-sky-400"
+                    className="mt-0.5 accent-emerald-400"
                   />
                   <div className="min-w-0">
                     <div className="text-xs font-medium text-zinc-100">
-                      <span className="font-mono text-sky-300">{rule.appMatch}</span> → {rule.profileId}
+                      <span className="font-mono text-emerald-300">{rule.appMatch}</span> → {rule.profileId}
                     </div>
                     {rule.instructionNote && (
                       <div className="text-[11px] text-zinc-400 truncate">{rule.instructionNote}</div>
@@ -421,7 +741,7 @@ export const AutomationHubPanel: React.FC<AutomationHubPanelProps> = ({
             <select
               value={permKind}
               onChange={(e) => setPermKind(e.target.value as PermissionRule["kind"])}
-              className="rounded-lg border border-white/15 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-100"
+              className="rounded-lg border border-white/15 bg-[#031108] px-2 py-1.5 text-xs text-zinc-100"
             >
               <option value="folder">Folder Path</option>
               <option value="app">App / Process</option>
@@ -429,7 +749,7 @@ export const AutomationHubPanel: React.FC<AutomationHubPanelProps> = ({
             <select
               value={permMode}
               onChange={(e) => setPermMode(e.target.value as PermissionRule["mode"])}
-              className="rounded-lg border border-white/15 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-100"
+              className="rounded-lg border border-white/15 bg-[#031108] px-2 py-1.5 text-xs text-zinc-100"
             >
               <option value="block">Block</option>
               <option value="allow">Allow</option>
@@ -438,7 +758,7 @@ export const AutomationHubPanel: React.FC<AutomationHubPanelProps> = ({
               value={permPattern}
               onChange={(e) => setPermPattern(e.target.value)}
               placeholder={permKind === "folder" ? "e.g. .ssh or Finance" : "e.g. keepass"}
-              className="flex-1 min-w-[140px] rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500"
+              className="flex-1 min-w-[140px] rounded-lg border border-white/15 bg-[#031108] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500"
             />
             <button
               type="button"
@@ -511,7 +831,7 @@ export const AutomationHubPanel: React.FC<AutomationHubPanelProps> = ({
                 value={clipSearch}
                 onChange={(e) => setClipSearch(e.target.value)}
                 placeholder="Search last 30 copied text items..."
-                className="w-full rounded-lg border border-white/15 bg-zinc-900 pl-8 pr-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500"
+                className="w-full rounded-lg border border-white/15 bg-[#031108] pl-8 pr-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500"
               />
             </div>
             <button

@@ -1,93 +1,67 @@
 @echo off
 setlocal EnableExtensions
-title Skydive Desktop - Windows EXE Builder
+title Skydive Desktop - win-unpacked Builder
 
 cd /d "%~dp0"
 
 echo ========================================================
-echo   Skydive Desktop - One-Click Windows EXE Builder
+echo   Skydive Desktop - Building release\win-unpacked
 echo ========================================================
 echo.
 
 where node >nul 2>&1
 if errorlevel 1 (
-  echo [ERROR] Node.js is not installed or not in PATH.
-  echo Please install Node.js LTS from https://nodejs.org and re-run this file.
-  echo.
+  echo [ERROR] Node.js is not installed. Install Node.js LTS from https://nodejs.org
   pause
   exit /b 1
 )
 
 where npm >nul 2>&1
 if errorlevel 1 (
-  echo [ERROR] npm was not found in PATH.
-  echo Please reinstall Node.js LTS from https://nodejs.org and re-run this file.
-  echo.
+  echo [ERROR] npm was not found. Reinstall Node.js LTS from https://nodejs.org
   pause
   exit /b 1
 )
-
-for /f "delims=" %%v in ('node -v') do echo Node.js version: %%v
-echo Project folder : %CD%
-echo.
 
 if not exist ".env" (
-  echo [NOTE] No .env file found in this folder.
-  echo Creating a placeholder .env file for GEMINI_API_KEY...
   > ".env" echo GEMINI_API_KEY=
-  echo You can paste your GEMINI_API_KEY into .env next to Skydive.exe later.
-  echo.
 )
 
-echo [1/3] Installing project dependencies...
-call npm install
+echo [1/3] Installing dependencies...
+call npm install --legacy-peer-deps
 if errorlevel 1 (
-  echo.
-  echo [WARN] Standard npm install hit an issue. Retrying with --legacy-peer-deps...
-  call npm install --legacy-peer-deps
-  if errorlevel 1 (
-    echo.
-    echo [ERROR] Failed to install project dependencies.
-    pause
-    exit /b 1
-  )
+  echo [ERROR] Dependency install failed.
+  pause
+  exit /b 1
 )
 
 echo.
-echo [2/3] Installing Electron desktop build tools...
+echo [2/3] Installing Electron build tools...
 call npm install -D electron electron-builder concurrently wait-on
 if errorlevel 1 (
-  echo.
-  echo [ERROR] Failed to install Electron build tools.
+  echo [ERROR] Electron tool install failed.
   pause
   exit /b 1
 )
 
 echo.
-echo [3/3] Building Skydive Desktop (.exe installer + portable)...
-echo Note: If Windows asks about symlinks, right-click build-windows.bat and choose "Run as administrator".
-echo.
+echo [3/3] Building win-unpacked app folder...
 call npm run electron:win
 if errorlevel 1 (
-  echo.
-  echo [ERROR] Build failed. Check the messages above for details.
-  echo Tip: Try right-clicking build-windows.bat and selecting "Run as administrator".
+  echo [ERROR] Build failed. Try running as administrator.
   pause
   exit /b 1
 )
 
 echo.
-echo ========================================================
-echo   BUILD COMPLETE!
-echo   Your Windows executables are inside the "release" folder:
-echo     - Skydive-Setup-*.exe  (Admin NSIS Installer)
-echo     - Skydive-*.exe        (Portable executable)
-echo ========================================================
-echo.
-
-if exist "%~dp0release" (
-  explorer "%~dp0release"
+echo Cleaning extra build artifacts, keeping only release\win-unpacked...
+for /d %%D in ("%~dp0release\*") do (
+  if /I not "%%~nxD"=="win-unpacked" rd /s /q "%%D"
 )
+for %%F in ("%~dp0release\*") do del /f /q "%%F"
 
+echo.
+echo [DONE] Ready: release\win-unpacked\Skydive.exe
+if exist "%~dp0release\win-unpacked" explorer "%~dp0release\win-unpacked"
 pause
 exit /b 0

@@ -246,15 +246,27 @@ export const AiCursorOverlay: React.FC<AiCursorOverlayProps> = ({
   });
   const [ripples, setRipples] = useState<RippleItem[]>([]);
   const hideTimerRef = useRef<number | null>(null);
+  const rippleTimersRef = useRef<Set<number>>(new Set());
+  const kickRenderRef = useRef<(() => void) | null>(null);
   const rippleSeqRef = useRef(0);
   const activeAccent = AI_CURSOR_ACCENTS[cursorState.accent] || AI_CURSOR_ACCENTS[accent];
+
+  useEffect(() => {
+    const timers = rippleTimersRef.current;
+    return () => {
+      timers.forEach((id) => window.clearTimeout(id));
+      timers.clear();
+    };
+  }, []);
 
   const spawnRipple = (x: number, y: number) => {
     const id = ++rippleSeqRef.current;
     setRipples((prev) => [...prev.slice(-4), { id, x, y }]);
-    window.setTimeout(() => {
+    const tId = window.setTimeout(() => {
+      rippleTimersRef.current.delete(tId);
       setRipples((prev) => prev.filter((r) => r.id !== id));
     }, 620);
+    rippleTimersRef.current.add(tId);
   };
 
   // Subscribe to live Electron AI cursor telemetry
@@ -273,6 +285,7 @@ export const AiCursorOverlay: React.FC<AiCursorOverlayProps> = ({
       posRef.current = { x: ev.x, y: ev.y, active: true };
       trailRef.current.unshift({ x: ev.x, y: ev.y, life: 1 });
       if (trailRef.current.length > 26) trailRef.current.pop();
+      kickRenderRef.current?.();
       setCursorState({
         active: true,
         x: ev.x,
@@ -313,6 +326,7 @@ export const AiCursorOverlay: React.FC<AiCursorOverlayProps> = ({
     let stepStart = performance.now();
     const legMs = 680;
     let rafId = 0;
+    let endTimerId: number | null = null;
 
     const tick = (now: number) => {
       if (cancelled) return;
@@ -325,6 +339,7 @@ export const AiCursorOverlay: React.FC<AiCursorOverlayProps> = ({
       posRef.current = { x: nx, y: ny, active: true };
       trailRef.current.unshift({ x: nx, y: ny, life: 1 });
       if (trailRef.current.length > 28) trailRef.current.pop();
+      kickRenderRef.current?.();
       setCursorState({
         active: true,
         x: nx,
@@ -340,7 +355,7 @@ export const AiCursorOverlay: React.FC<AiCursorOverlayProps> = ({
         curY = target.y;
         wpIdx++;
         if (wpIdx >= waypoints.length) {
-          window.setTimeout(() => {
+          endTimerId = window.setTimeout(() => {
             if (!cancelled) {
               posRef.current.active = false;
               setCursorState((prev) => ({ ...prev, active: false }));
@@ -357,10 +372,11 @@ export const AiCursorOverlay: React.FC<AiCursorOverlayProps> = ({
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(rafId);
+      if (endTimerId !== null) window.clearTimeout(endTimerId);
     };
   }, [accent, demoTriggerCount, style]);
 
-  // Canvas ribbon trail animation loop
+  // Canvas ribbon trail animation loop (sleeps cleanly when trail is empty)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -381,6 +397,7 @@ export const AiCursorOverlay: React.FC<AiCursorOverlayProps> = ({
     let raf = 0;
     const rgb = (AI_CURSOR_ACCENTS[accent] || AI_CURSOR_ACCENTS.cyan).rgb;
     const render = () => {
+      raf = 0;
       ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
       const pts = trailRef.current;
       for (let i = pts.length - 1; i >= 0; i--) {
@@ -403,13 +420,22 @@ export const AiCursorOverlay: React.FC<AiCursorOverlayProps> = ({
           ctx.stroke();
         }
       }
-      raf = window.requestAnimationFrame(render);
+      if (pts.length > 0 || posRef.current.active) {
+        raf = window.requestAnimationFrame(render);
+      }
     };
-    raf = window.requestAnimationFrame(render);
+    const kick = () => {
+      if (!raf) raf = window.requestAnimationFrame(render);
+    };
+    kickRenderRef.current = kick;
+    if (trailRef.current.length > 0 || posRef.current.active) {
+      kick();
+    }
 
     return () => {
+      kickRenderRef.current = null;
       window.removeEventListener("resize", resize);
-      window.cancelAnimationFrame(raf);
+      if (raf) window.cancelAnimationFrame(raf);
     };
   }, [accent]);
 

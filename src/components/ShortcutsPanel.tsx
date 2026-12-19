@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Download, Keyboard, RotateCcw } from "lucide-react";
 import type { ShortcutActionId, ShortcutBinding } from "../types/skydive";
 import { formatKeyboardEventCombo } from "../utils/shortcuts";
@@ -129,7 +129,7 @@ export function ShortcutsPanel({
               onClick={() => setCategoryFilter(cat)}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 categoryFilter === cat
-                  ? "bg-sky-500 text-slate-950"
+                  ? "bg-emerald-500 text-[#021409]"
                   : "text-slate-400 hover:text-slate-100"
               }`}
             >
@@ -143,7 +143,7 @@ export function ShortcutsPanel({
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           placeholder="Filter shortcuts or key combinations..."
-          className="w-72 max-w-full bg-[#131924] border border-white/10 rounded-lg px-3.5 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+          className="w-72 max-w-full bg-[#131924] border border-white/10 rounded-lg px-3.5 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
         />
       </div>
 
@@ -171,7 +171,7 @@ export function ShortcutsPanel({
                 <div
                   key={item.id}
                   className={`grid grid-cols-12 gap-4 items-center px-5 py-3.5 transition-colors ${
-                    justTriggered ? "bg-sky-500/10" : "hover:bg-white/[0.02]"
+                    justTriggered ? "bg-emerald-500/10" : "hover:bg-white/[0.02]"
                   }`}
                 >
                   <div className="col-span-5 min-w-0">
@@ -191,7 +191,7 @@ export function ShortcutsPanel({
                     <kbd
                       className={`px-2.5 py-1 rounded-md text-xs font-mono border ${
                         isRecording
-                          ? "border-sky-400 bg-sky-500/20 text-sky-200"
+                          ? "border-emerald-400 bg-emerald-500/20 text-emerald-200"
                           : isConflict
                           ? "border-amber-400/50 bg-amber-500/10 text-amber-200"
                           : "border-white/15 bg-[#0B0F17] text-slate-200"
@@ -203,7 +203,7 @@ export function ShortcutsPanel({
                       <span className="text-[11px] text-amber-400">Duplicate</span>
                     )}
                     {justTriggered && (
-                      <span className="text-[11px] text-sky-400">Triggered</span>
+                      <span className="text-[11px] text-emerald-400">Triggered</span>
                     )}
                   </div>
 

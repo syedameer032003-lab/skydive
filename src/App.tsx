@@ -1,33 +1,36 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   AlertCircle,
-  Check,
-  Copy,
-  Crop,
+  CalendarClock,
   ExternalLink,
-  Eye,
+  FileText,
+  Globe,
   Keyboard,
-  Mic,
+  Layers,
   Monitor,
   Pin,
-  Play,
-  Plus,
-  RotateCcw,
   ShieldAlert,
-  Sparkles,
-  Trash2,
+  SlidersHorizontal,
   X,
+  Zap,
 } from "lucide-react";
 import { AiCursorOverlay } from "./components/AiCursorOverlay";
 import { AnnotationOverlay } from "./components/AnnotationOverlay";
-import { AutomationHubPanel } from "./components/AutomationHubPanel";
+import { AutomationHubPanel, type HubSubTab } from "./components/AutomationHubPanel";
 import { DiffPreviewModal } from "./components/DiffPreviewModal";
+import { ExecutionViewer } from "./components/ExecutionViewer";
 import { FloatingOverlay } from "./components/FloatingOverlay";
 import { GodModePanel } from "./components/GodModePanel";
 import { GoogleWorkspacePanel } from "./components/GoogleWorkspacePanel";
+import { MiniActivityCmdline } from "./components/MiniActivityCmdline";
 import { OfficeAndFilesPanel } from "./components/OfficeAndFilesPanel";
 import { QuantumGlassDefs } from "./components/QuantumGlassDefs";
-import { QuickCommandPalette } from "./components/QuickCommandPalette";
+import { MatrixRainCanvas } from "./components/MatrixRainCanvas";
+import {
+  QuickCommandPalette,
+  type QuickToolTarget,
+} from "./components/QuickCommandPalette";
 import { RegionSnipper } from "./components/RegionSnipper";
 import { RoutinesPanel } from "./components/RoutinesPanel";
 import { ShortcutsPanel } from "./components/ShortcutsPanel";
@@ -45,10 +48,13 @@ import type { User } from "firebase/auth";
 import type {
   AppContextRule,
   ClipboardHistoryItem,
+  ControlPermissions,
+  CrtPhosphorTheme,
   MemoryEntry,
+  OverlayCorner,
   OverlaySettings,
+  PerAppPermissionProfile,
   PermissionRule,
-  SavedMacro,
   ScheduledRoutine,
   ScreenCaptureMode,
   ShortcutActionId,
@@ -63,13 +69,22 @@ import {
   matchesShortcutCombo,
 } from "./utils/shortcuts";
 import { matchOfflineCommand } from "./utils/offlineCommands";
+import type { AppPlaybookAction } from "./utils/appPlaybooks";
+import { playSynthCue } from "./utils/synthSfx";
 
-type ActiveTab = "workspace" | "office" | "google" | "hub" | "routines" | "god" | "shortcuts" | "transparency" | "windows";
-type SidebarView = "transcript" | "macros";
+type PrefsSection =
+  | "transparency"
+  | "activity"
+  | "god"
+  | "office"
+  | "google"
+  | "hub"
+  | "routines"
+  | "shortcuts"
+  | "windows";
 
 const STORAGE_SHORTCUTS_KEY = "skydive_shortcuts_v1";
 const STORAGE_SETTINGS_KEY = "skydive_settings_v1";
-const STORAGE_MACROS_KEY = "skydive_macros_v1";
 const STORAGE_ROUTINES_KEY = "skydive_routines_v1";
 const STORAGE_MEMORY_KEY = "skydive_memory_v1";
 const STORAGE_VOICE_MACROS_KEY = "skydive_voice_macros_v1";
@@ -77,29 +92,12 @@ const STORAGE_APP_CONTEXT_KEY = "skydive_app_context_v1";
 const STORAGE_PERMISSIONS_KEY = "skydive_permissions_v1";
 const STORAGE_CLIPBOARD_KEY = "skydive_clipboard_v1";
 
-const DEFAULT_MACROS: SavedMacro[] = [
-  {
-    id: "macro-1",
-    name: "Summarize Screen & Copy",
-    prompt:
-      "Summarize the active window in 3 concise bullet points and copy the summary to my clipboard.",
-    profileId: "general",
-    createdAt: "Preset",
-  },
-  {
-    id: "macro-2",
-    name: "Diagnose Visible Error",
-    prompt:
-      "Inspect the error or warning visible on my screen, point out the root cause, and suggest the exact fix.",
-    profileId: "coding",
-    createdAt: "Preset",
-  },
-];
-
 const DEFAULT_SETTINGS: OverlaySettings = {
   alwaysOnTop: true,
   opacity: 0.86,
   backdropBlur: 18,
+  matrixDensity: 1.0,
+  matrixGlow: 1.05,
   acrylicTint: "obsidian",
   clickThrough: false,
   compactMode: false,
@@ -115,7 +113,10 @@ const DEFAULT_SETTINGS: OverlaySettings = {
   skydiveMode: "god",
   godAutonomy: "confirm_destructive",
   pacing: "balanced",
-  requireActionApproval: true,
+  modelSpeed: "balanced",
+  adaptiveFrameCapture: true,
+  ghostTargetPreview: true,
+  requireActionApproval: false,
   autoTakeoverOnInput: true,
   wakeWordEnabled: false,
   wakeWord: "hey skydive",
@@ -129,7 +130,27 @@ const DEFAULT_SETTINGS: OverlaySettings = {
   quickPaletteShortcut: "Ctrl+K",
   aiCursorEnabled: true,
   aiCursorStyle: "orbital",
-  aiCursorAccent: "cyan",
+  aiCursorAccent: "emerald",
+  controlPermissions: {
+    allowMouseKeyboard: true,
+    allowShellCommands: true,
+    allowFileAccess: true,
+    allowProcessControl: true,
+    allowClipboardSync: true,
+    allowUiAutomation: true,
+    allowOfficeControl: true,
+    allowSystemPower: true,
+    allowWorkspaceControl: true,
+    allowWebSearch: true,
+    allowDirectAutonomousInput: true,
+  },
+  phosphorTheme: "matrix",
+  audioReactiveRain: true,
+  soundEffectsEnabled: true,
+  autoCollapseIdle: false,
+  snapCorner: "center",
+  toggleActivityShortcut: "Ctrl+Shift+A",
+  perAppProfiles: [],
   customRules: [
     {
       id: "rule-1",
@@ -171,6 +192,7 @@ function loadInitialSettings(): OverlaySettings {
     const validProfiles = new Set(["general", "coding", "data", "writing"]);
     const validGodAutonomy = new Set(["full_auto", "confirm_destructive"]);
     const validPacing = new Set(["deliberate", "balanced", "fastest"]);
+    const validModelSpeed = new Set(["turbo", "balanced", "deep"]);
     const validCursorStyles = new Set(["orbital", "plasma", "beacon", "prism"]);
     const validCursorAccents = new Set(["cyan", "amber", "emerald", "violet"]);
 
@@ -190,6 +212,12 @@ function loadInitialSettings(): OverlaySettings {
       backdropBlur: Number.isFinite(blurNum)
         ? Math.max(0, Math.min(32, blurNum))
         : DEFAULT_SETTINGS.backdropBlur,
+      matrixDensity: Number.isFinite(Number(parsed.matrixDensity))
+        ? Math.max(0.25, Math.min(1.8, Number(parsed.matrixDensity)))
+        : DEFAULT_SETTINGS.matrixDensity,
+      matrixGlow: Number.isFinite(Number(parsed.matrixGlow))
+        ? Math.max(0, Math.min(1.8, Number(parsed.matrixGlow)))
+        : DEFAULT_SETTINGS.matrixGlow,
       acrylicTint: validTints.has(String(parsed.acrylicTint))
         ? (parsed.acrylicTint as OverlaySettings["acrylicTint"])
         : DEFAULT_SETTINGS.acrylicTint,
@@ -243,6 +271,17 @@ function loadInitialSettings(): OverlaySettings {
       pacing: validPacing.has(String(parsed.pacing))
         ? (parsed.pacing as OverlaySettings["pacing"])
         : DEFAULT_SETTINGS.pacing,
+      modelSpeed: validModelSpeed.has(String(parsed.modelSpeed))
+        ? (parsed.modelSpeed as OverlaySettings["modelSpeed"])
+        : DEFAULT_SETTINGS.modelSpeed,
+      adaptiveFrameCapture:
+        typeof parsed.adaptiveFrameCapture === "boolean"
+          ? parsed.adaptiveFrameCapture
+          : DEFAULT_SETTINGS.adaptiveFrameCapture,
+      ghostTargetPreview:
+        typeof parsed.ghostTargetPreview === "boolean"
+          ? parsed.ghostTargetPreview
+          : DEFAULT_SETTINGS.ghostTargetPreview,
       requireActionApproval:
         typeof parsed.requireActionApproval === "boolean"
           ? parsed.requireActionApproval
@@ -298,6 +337,68 @@ function loadInitialSettings(): OverlaySettings {
       aiCursorAccent: validCursorAccents.has(String(parsed.aiCursorAccent))
         ? (parsed.aiCursorAccent as OverlaySettings["aiCursorAccent"])
         : DEFAULT_SETTINGS.aiCursorAccent,
+      controlPermissions: (() => {
+        const defaults = DEFAULT_SETTINGS.controlPermissions;
+        const raw = parsed.controlPermissions as Partial<Record<keyof ControlPermissions, unknown>> | undefined;
+        if (!raw || typeof raw !== "object") return defaults;
+        return {
+          allowMouseKeyboard: typeof raw.allowMouseKeyboard === "boolean" ? raw.allowMouseKeyboard : defaults.allowMouseKeyboard,
+          allowShellCommands: typeof raw.allowShellCommands === "boolean" ? raw.allowShellCommands : defaults.allowShellCommands,
+          allowFileAccess: typeof raw.allowFileAccess === "boolean" ? raw.allowFileAccess : defaults.allowFileAccess,
+          allowProcessControl: typeof raw.allowProcessControl === "boolean" ? raw.allowProcessControl : defaults.allowProcessControl,
+          allowClipboardSync: typeof raw.allowClipboardSync === "boolean" ? raw.allowClipboardSync : defaults.allowClipboardSync,
+          allowUiAutomation: typeof raw.allowUiAutomation === "boolean" ? raw.allowUiAutomation : defaults.allowUiAutomation,
+          allowOfficeControl: typeof raw.allowOfficeControl === "boolean" ? raw.allowOfficeControl : defaults.allowOfficeControl,
+          allowSystemPower: typeof raw.allowSystemPower === "boolean" ? raw.allowSystemPower : defaults.allowSystemPower,
+          allowWorkspaceControl: typeof raw.allowWorkspaceControl === "boolean" ? raw.allowWorkspaceControl : defaults.allowWorkspaceControl,
+          allowWebSearch: typeof raw.allowWebSearch === "boolean" ? raw.allowWebSearch : defaults.allowWebSearch,
+          allowDirectAutonomousInput: typeof raw.allowDirectAutonomousInput === "boolean" ? raw.allowDirectAutonomousInput : defaults.allowDirectAutonomousInput,
+        };
+      })(),
+      phosphorTheme:
+        parsed.phosphorTheme === "matrix" ||
+        parsed.phosphorTheme === "amber" ||
+        parsed.phosphorTheme === "bone"
+          ? (parsed.phosphorTheme as CrtPhosphorTheme)
+          : DEFAULT_SETTINGS.phosphorTheme,
+      audioReactiveRain:
+        typeof parsed.audioReactiveRain === "boolean"
+          ? parsed.audioReactiveRain
+          : DEFAULT_SETTINGS.audioReactiveRain,
+      soundEffectsEnabled:
+        typeof parsed.soundEffectsEnabled === "boolean"
+          ? parsed.soundEffectsEnabled
+          : DEFAULT_SETTINGS.soundEffectsEnabled,
+      autoCollapseIdle:
+        typeof parsed.autoCollapseIdle === "boolean"
+          ? parsed.autoCollapseIdle
+          : DEFAULT_SETTINGS.autoCollapseIdle,
+      snapCorner:
+        parsed.snapCorner === "center" ||
+        parsed.snapCorner === "top-left" ||
+        parsed.snapCorner === "top-right" ||
+        parsed.snapCorner === "bottom-left" ||
+        parsed.snapCorner === "bottom-right"
+          ? (parsed.snapCorner as OverlayCorner)
+          : DEFAULT_SETTINGS.snapCorner,
+      toggleActivityShortcut:
+        typeof parsed.toggleActivityShortcut === "string" &&
+        parsed.toggleActivityShortcut.trim()
+          ? parsed.toggleActivityShortcut.trim()
+          : DEFAULT_SETTINGS.toggleActivityShortcut,
+      perAppProfiles: Array.isArray(parsed.perAppProfiles)
+        ? parsed.perAppProfiles.filter(
+            (p): p is PerAppPermissionProfile =>
+              Boolean(p) &&
+              typeof p === "object" &&
+              typeof p.id === "string" &&
+              typeof p.appMatch === "string" &&
+              (p.mode === "trusted" ||
+                p.mode === "confirm_all" ||
+                p.mode === "readonly") &&
+              typeof p.enabled === "boolean"
+          )
+        : DEFAULT_SETTINGS.perAppProfiles,
       customRules: Array.isArray(parsed.customRules)
         ? parsed.customRules.filter(
             (r): r is OverlaySettings["customRules"][number] =>
@@ -318,17 +419,6 @@ function loadInitialSettings(): OverlaySettings {
   }
 }
 
-function loadInitialMacros(): SavedMacro[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_MACROS_KEY);
-    if (!raw) return DEFAULT_MACROS;
-    const parsed = JSON.parse(raw) as SavedMacro[];
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_MACROS;
-  } catch {
-    return DEFAULT_MACROS;
-  }
-}
-
 function loadInitialRoutines(): ScheduledRoutine[] {
   try {
     const raw = localStorage.getItem(STORAGE_ROUTINES_KEY);
@@ -341,11 +431,18 @@ function loadInitialRoutines(): ScheduledRoutine[] {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>("workspace");
-  const [sidebarView, setSidebarView] = useState<SidebarView>("transcript");
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const [prefsSection, setPrefsSection] = useState<PrefsSection>("transparency");
+  const [hubSubTabRequest, setHubSubTabRequest] = useState<{
+    tab: HubSubTab;
+    nonce: number;
+  }>({ tab: "apps", nonce: 0 });
+  const [activityDockOpen, setActivityDockOpen] = useState(true);
+  const [isDocHidden, setIsDocHidden] = useState(false);
+  const [idleCollapsed, setIdleCollapsed] = useState(false);
+  const lastInteractionRef = useRef<number>(Date.now());
   const [shortcuts, setShortcuts] = useState<ShortcutBinding[]>(loadInitialShortcuts);
   const [settings, setSettings] = useState<OverlaySettings>(loadInitialSettings);
-  const [macros, setMacros] = useState<SavedMacro[]>(loadInitialMacros);
   const [routines, setRoutines] = useState<ScheduledRoutine[]>(loadInitialRoutines);
   const [memories, setMemories] = useState<MemoryEntry[]>(() => {
     try {
@@ -410,8 +507,6 @@ export default function App() {
   });
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activeForegroundApp, setActiveForegroundApp] = useState<{ title: string; processName: string } | null>(null);
-  const [newMacroName, setNewMacroName] = useState("");
-  const [newMacroPrompt, setNewMacroPrompt] = useState("");
   const [overlayVisible, setOverlayVisible] = useState(true);
   const [isSnipping, setIsSnipping] = useState(false);
   const [isElectron, setIsElectron] = useState(false);
@@ -421,7 +516,6 @@ export default function App() {
   const [runtimeLabel, setRuntimeLabel] = useState("Windows Web Runtime (Browser)");
   const [lastTriggeredId, setLastTriggeredId] = useState<ShortcutActionId | null>(null);
   const [pipWindow, setPipWindow] = useState<Window | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [demoCursorCount, setDemoCursorCount] = useState(0);
 
   // Google Workspace Auth state (token kept strictly in memory in googleWorkspace service)
@@ -438,14 +532,20 @@ export default function App() {
   const lastVoiceMacroRunRef = useRef<number>(0);
   const lastAppContextMatchRef = useRef<string>("");
 
-  const persistMemories = useCallback((next: MemoryEntry[]) => {
-    setMemories(next);
-    try {
-      localStorage.setItem(STORAGE_MEMORY_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore
-    }
-  }, []);
+  const persistMemories = useCallback(
+    (nextOrUpdater: MemoryEntry[] | ((prev: MemoryEntry[]) => MemoryEntry[])) => {
+      setMemories((prev) => {
+        const next = typeof nextOrUpdater === "function" ? nextOrUpdater(prev) : nextOrUpdater;
+        try {
+          localStorage.setItem(STORAGE_MEMORY_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore
+        }
+        return next;
+      });
+    },
+    []
+  );
 
   const handleMemoryTool = useCallback(
     (args: Record<string, unknown>) => {
@@ -466,18 +566,15 @@ export default function App() {
             ? catRaw
             : "fact";
         if (!key || !value) return { ok: false, message: "Memory key and value are required." };
-        const filtered = memories.filter((m) => m.key.toLowerCase() !== key.toLowerCase());
-        const next: MemoryEntry[] = [
+        persistMemories((prev) => [
           { id: `mem-${Date.now()}`, category, key, value, updatedAt: new Date().toISOString() },
-          ...filtered,
-        ];
-        persistMemories(next);
+          ...prev.filter((m) => m.key.toLowerCase() !== key.toLowerCase()),
+        ]);
         return { ok: true, message: `Saved memory "${key}": ${value}` };
       }
       if (op === "delete") {
         const key = String(args.key || "").trim().toLowerCase();
-        const next = memories.filter((m) => m.key.toLowerCase() !== key);
-        persistMemories(next);
+        persistMemories((prev) => prev.filter((m) => m.key.toLowerCase() !== key));
         return { ok: true, message: `Deleted memory "${key}".` };
       }
       return { ok: false, message: `Unknown memory operation: ${op}` };
@@ -567,14 +664,25 @@ export default function App() {
     setNeedsAuth(true);
   }, []);
 
-  const persistRoutines = useCallback((next: ScheduledRoutine[]) => {
-    setRoutines(next);
-    try {
-      localStorage.setItem(STORAGE_ROUTINES_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore
-    }
-  }, []);
+  const persistRoutines = useCallback(
+    (nextOrUpdater: ScheduledRoutine[] | ((prev: ScheduledRoutine[]) => ScheduledRoutine[])) => {
+      setRoutines((prev) => {
+        const next = typeof nextOrUpdater === "function" ? nextOrUpdater(prev) : nextOrUpdater;
+        try {
+          localStorage.setItem(STORAGE_ROUTINES_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const sendAskQueryForRoutineRef = useRef(session.sendAskQuery);
+  sendAskQueryForRoutineRef.current = session.sendAskQuery;
+  const routinesRef = useRef(routines);
+  routinesRef.current = routines;
 
   const handleRunRoutine = useCallback(
     async (routine: ScheduledRoutine) => {
@@ -587,7 +695,7 @@ export default function App() {
               `${b.unreadCount} unread · ${b.todayEventCount} events · ${b.openTaskCount} tasks`
             );
           }
-          void session.sendAskQuery(
+          void sendAskQueryForRoutineRef.current(
             `Give me a brief spoken-style summary of this live briefing:\n${b.summary}`,
             { includeScreen: false }
           );
@@ -599,10 +707,12 @@ export default function App() {
       if (routine.notify) {
         void showDesktopNotification(routine.name, routine.prompt);
       }
-      void session.sendAskQuery(routine.prompt, { includeScreen: false });
+      void sendAskQueryForRoutineRef.current(routine.prompt, { includeScreen: false });
     },
-    [needsAuth, session, showDesktopNotification]
+    [needsAuth, showDesktopNotification]
   );
+  const handleRunRoutineRef = useRef(handleRunRoutine);
+  handleRunRoutineRef.current = handleRunRoutine;
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -615,24 +725,28 @@ export default function App() {
       ).padStart(2, "0")}`;
       const dayOfWeek = now.getDay();
 
-      let changed = false;
-      const nextList = routines.map((r) => {
+      const due: ScheduledRoutine[] = [];
+      for (const r of routinesRef.current) {
         if (
           r.enabled &&
           r.days.includes(dayOfWeek) &&
           r.time === currentTime &&
           r.lastRunDate !== todayKey
         ) {
-          changed = true;
-          void handleRunRoutine(r);
-          return { ...r, lastRunDate: todayKey };
+          due.push(r);
         }
-        return r;
-      });
-      if (changed) persistRoutines(nextList);
+      }
+      if (due.length === 0) return;
+      const dueIds = new Set(due.map((r) => r.id));
+      persistRoutines((prev) =>
+        prev.map((r) => (dueIds.has(r.id) ? { ...r, lastRunDate: todayKey } : r))
+      );
+      for (const r of due) {
+        void handleRunRoutineRef.current(r);
+      }
     }, 30000);
     return () => window.clearInterval(timer);
-  }, [handleRunRoutine, persistRoutines, routines]);
+  }, [persistRoutines]);
 
   useEffect(() => {
     if (!window.skydiveDesktop) return;
@@ -654,26 +768,21 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  const updateSettings = useCallback((patch: Partial<OverlaySettings>) => {
-    setSettings((prev) => {
-      const next = { ...prev, ...patch };
-      try {
-        localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore storage errors
-      }
-      return next;
-    });
-  }, []);
-
-  const persistMacros = useCallback((next: SavedMacro[]) => {
-    setMacros(next);
-    try {
-      localStorage.setItem(STORAGE_MACROS_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore
-    }
-  }, []);
+  const updateSettings = useCallback(
+    (patchOrUpdater: Partial<OverlaySettings> | ((prev: OverlaySettings) => Partial<OverlaySettings>)) => {
+      setSettings((prev) => {
+        const patch = typeof patchOrUpdater === "function" ? patchOrUpdater(prev) : patchOrUpdater;
+        const next = { ...prev, ...patch };
+        try {
+          localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore storage errors
+        }
+        return next;
+      });
+    },
+    []
+  );
 
   const handleSelectProfile = useCallback(
     (profileId: WorkflowProfileId) => {
@@ -752,86 +861,85 @@ export default function App() {
     }
   }, [shortcuts]);
 
+  const {
+    voiceState: sessionVoiceState,
+    isScreenSharing: sessionIsScreenSharing,
+    startVoiceSession: sessionStartVoice,
+    stopVoiceSession: sessionStopVoice,
+    startScreenShare: sessionStartScreenShare,
+    stopScreenShare: sessionStopScreenShare,
+    sendAskQuery: sessionSendAskQuery,
+  } = session;
+
   const handleToggleVoice = useCallback(() => {
-    if (session.voiceState === "live" || session.voiceState === "connecting") {
-      session.stopVoiceSession();
+    if (sessionVoiceState === "live" || sessionVoiceState === "connecting") {
+      sessionStopVoice();
     } else {
-      void session.startVoiceSession();
+      void sessionStartVoice();
     }
-  }, [session]);
+  }, [sessionStartVoice, sessionStopVoice, sessionVoiceState]);
 
   const handleToggleScreenShare = useCallback(() => {
-    if (session.isScreenSharing) {
+    if (sessionIsScreenSharing) {
       setIsSnipping(false);
-      session.stopScreenShare();
+      sessionStopScreenShare();
     } else {
-      void session.startScreenShare();
+      void sessionStartScreenShare();
     }
-  }, [session]);
+  }, [sessionIsScreenSharing, sessionStartScreenShare, sessionStopScreenShare]);
 
   const toggleVoiceRef = useRef(handleToggleVoice);
   toggleVoiceRef.current = handleToggleVoice;
   const toggleScreenShareRef = useRef(handleToggleScreenShare);
   toggleScreenShareRef.current = handleToggleScreenShare;
-  const sendAskQueryRef = useRef(session.sendAskQuery);
-  sendAskQueryRef.current = session.sendAskQuery;
+  const sendAskQueryRef = useRef(sessionSendAskQuery);
+  sendAskQueryRef.current = sessionSendAskQuery;
 
   const handleStartSnipRegion = useCallback(() => {
-    if (!session.isScreenSharing) return;
-    setActiveTab("workspace");
+    if (!sessionIsScreenSharing) return;
+    setPrefsOpen(false);
     setIsSnipping(true);
-  }, [session.isScreenSharing]);
+  }, [sessionIsScreenSharing]);
 
   const handleCaptureAndAsk = useCallback(() => {
-    void session.sendAskQuery(
+    void sessionSendAskQuery(
       "Inspect my current screen and point out what to do next.",
       { includeScreen: true }
     );
-  }, [session]);
+  }, [sessionSendAskQuery]);
 
   const handleSavePlanAsMacro = useCallback(
     (plan: TaskPlan) => {
-      const stepsSummary = plan.steps.map((s, idx) => `${idx + 1}. ${s.title}`).join("; ");
-      const macro: SavedMacro = {
-        id: `macro-${Date.now()}`,
+      const steps = plan.steps.map((s, idx) => ({
+        id: `st-${Date.now()}-${idx}`,
+        kind: "prompt" as const,
+        value: s.title,
+      }));
+      const nextMacro: VoiceMacro = {
+        id: `vm-${Date.now()}`,
         name: plan.title,
-        prompt: `Execute or guide me through workflow "${plan.title}": ${stepsSummary}`,
-        profileId: settings.activeProfile,
-        createdAt: new Date().toLocaleDateString(),
+        triggerPhrase: plan.title.toLowerCase().slice(0, 48),
+        steps:
+          steps.length > 0
+            ? steps
+            : [{ id: `st-${Date.now()}-0`, kind: "prompt", value: plan.title }],
+        createdAt: new Date().toISOString(),
       };
-      persistMacros([macro, ...macros]);
-      setSidebarView("macros");
+      setVoiceMacros((prev) => {
+        const next = [nextMacro, ...prev];
+        try {
+          localStorage.setItem(STORAGE_VOICE_MACROS_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore
+        }
+        return next;
+      });
+      setHubSubTabRequest((prev) => ({ tab: "macros", nonce: prev.nonce + 1 }));
+      setPrefsSection("hub");
+      setPrefsOpen(true);
     },
-    [macros, persistMacros, settings.activeProfile]
+    []
   );
-
-  const handleAddCustomMacro = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newMacroName.trim() || !newMacroPrompt.trim()) return;
-    const macro: SavedMacro = {
-      id: `macro-${Date.now()}`,
-      name: newMacroName.trim(),
-      prompt: newMacroPrompt.trim(),
-      profileId: settings.activeProfile,
-      createdAt: new Date().toLocaleDateString(),
-    };
-    persistMacros([macro, ...macros]);
-    setNewMacroName("");
-    setNewMacroPrompt("");
-  };
-
-  const handleRunMacro = (macro: SavedMacro) => {
-    handleSelectProfile(macro.profileId);
-    const targetProfile = WORKFLOW_PROFILES.find((p) => p.id === macro.profileId);
-    void session.sendAskQuery(macro.prompt, {
-      includeScreen: true,
-      systemInstructionOverride: targetProfile?.systemInstruction,
-    });
-  };
-
-  const handleDeleteMacro = (id: string) => {
-    persistMacros(macros.filter((m) => m.id !== id));
-  };
 
   const executeShortcutAction = useCallback(
     (actionId: ShortcutActionId | "unlockClickThrough", fromNativeGlobal = false) => {
@@ -867,20 +975,20 @@ export default function App() {
           handleCaptureAndAsk();
           break;
         case "toggleCompactMode":
-          updateSettings({ compactMode: !settings.compactMode });
+          updateSettings((prev) => ({ compactMode: !prev.compactMode }));
           break;
         case "toggleClickThrough":
-          updateSettings({ clickThrough: !settings.clickThrough });
+          updateSettings((prev) => ({ clickThrough: !prev.clickThrough }));
           break;
         case "opacityUp":
-          updateSettings({
-            opacity: Math.min(1, Math.round((settings.opacity + 0.1) * 100) / 100),
-          });
+          updateSettings((prev) => ({
+            opacity: Math.min(1, Math.round((prev.opacity + 0.1) * 100) / 100),
+          }));
           break;
         case "opacityDown":
-          updateSettings({
-            opacity: Math.max(0.15, Math.round((settings.opacity - 0.1) * 100) / 100),
-          });
+          updateSettings((prev) => ({
+            opacity: Math.max(0.15, Math.round((prev.opacity - 0.1) * 100) / 100),
+          }));
           break;
       }
     },
@@ -890,9 +998,6 @@ export default function App() {
       handleToggleScreenShare,
       handleToggleVoice,
       isElectron,
-      settings.clickThrough,
-      settings.compactMode,
-      settings.opacity,
       updateSettings,
     ]
   );
@@ -929,7 +1034,7 @@ export default function App() {
     });
   }, [emergencyHalt, settings.autoStartMic, startVoiceSession, voiceState]);
 
-  // Sync Per-App/Folder Permission Rules to Electron main process
+  // Sync Per-App/Folder Permission Rules & global controlPermissions mirror to Electron main process
   useEffect(() => {
     void window.skydiveDesktop?.setPermissionRules?.(permissionRules);
     try {
@@ -939,6 +1044,65 @@ export default function App() {
     }
   }, [permissionRules]);
 
+  useEffect(() => {
+    void window.skydiveDesktop?.setControlPermissions?.(settings.controlPermissions);
+  }, [settings.controlPermissions]);
+
+  // Track document visibility to pause Matrix canvas and save battery when hidden/minimized
+  useEffect(() => {
+    const onVis = () => setIsDocHidden(document.hidden);
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
+
+  // Auto-collapse into a tiny pulsing phosphor dot after 45s of inactivity
+  useEffect(() => {
+    const bump = () => {
+      lastInteractionRef.current = Date.now();
+    };
+    window.addEventListener("pointerdown", bump, { passive: true });
+    window.addEventListener("keydown", bump, { passive: true });
+    window.addEventListener("mousemove", bump, { passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", bump);
+      window.removeEventListener("keydown", bump);
+      window.removeEventListener("mousemove", bump);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!settings.autoCollapseIdle) {
+      setIdleCollapsed(false);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const busy =
+        prefsOpen ||
+        session.voiceState === "live" ||
+        session.runningCount > 0 ||
+        session.pendingApprovalCount > 0 ||
+        Boolean(session.pendingAction) ||
+        Boolean(session.pendingFileDiff);
+      if (busy) {
+        lastInteractionRef.current = Date.now();
+        setIdleCollapsed(false);
+        return;
+      }
+      if (Date.now() - lastInteractionRef.current > 45000) {
+        setIdleCollapsed(true);
+      }
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [
+    prefsOpen,
+    session.pendingAction,
+    session.pendingApprovalCount,
+    session.pendingFileDiff,
+    session.runningCount,
+    session.voiceState,
+    settings.autoCollapseIdle,
+  ]);
+
   const refreshClipboardHistory = useCallback(async () => {
     if (window.skydiveDesktop?.getClipboardHistory) {
       const list = await window.skydiveDesktop.getClipboardHistory().catch(() => []);
@@ -947,6 +1111,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!window.skydiveDesktop?.getClipboardHistory) return;
     void refreshClipboardHistory();
     const t = window.setInterval(() => {
       void refreshClipboardHistory();
@@ -966,11 +1131,11 @@ export default function App() {
             textOrKeys: step.value,
           });
         } else {
-          await session.sendAskQuery(step.value, { includeScreen: false });
+          await sessionSendAskQuery(step.value, { includeScreen: false });
         }
       }
     },
-    [session]
+    [sessionSendAskQuery]
   );
   runVoiceMacroRef.current = runVoiceMacro;
 
@@ -980,17 +1145,19 @@ export default function App() {
     } catch {
       await window.skydiveDesktop?.writeClipboardText(text).catch(() => {});
     }
-    const next = [
-      { id: `${Date.now()}`, text, copiedAt: new Date().toISOString() },
-      ...clipboardHistory.filter((c) => c.text !== text),
-    ].slice(0, 30);
-    setClipboardHistory(next);
-    try {
-      localStorage.setItem(STORAGE_CLIPBOARD_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore
-    }
-  }, [clipboardHistory]);
+    setClipboardHistory((prev) => {
+      const next = [
+        { id: `${Date.now()}`, text, copiedAt: new Date().toISOString() },
+        ...prev.filter((c) => c.text !== text),
+      ].slice(0, 30);
+      try {
+        localStorage.setItem(STORAGE_CLIPBOARD_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+  }, []);
 
   // Listen for Electron tray Quick Command Palette trigger
   useEffect(() => {
@@ -1040,6 +1207,7 @@ export default function App() {
   useEffect(() => {
     if (!window.skydiveDesktop?.getForegroundWindowInfo) return;
     const timer = window.setInterval(async () => {
+      if (document.hidden) return;
       const info = await window.skydiveDesktop!.getForegroundWindowInfo!().catch(() => null);
       if (!info || !info.ok) return;
       setActiveForegroundApp({ title: info.title, processName: info.processName });
@@ -1091,6 +1259,7 @@ export default function App() {
     rec.lang = "en-US";
     const phrase = (settings.wakeWord || "hey skydive").toLowerCase().trim();
     rec.onresult = (ev) => {
+      if (cancelled) return;
       const len = ev.results.length;
       if (len === 0) return;
       const latest = ev.results[len - 1]?.[0]?.transcript?.toLowerCase() || "";
@@ -1151,6 +1320,15 @@ export default function App() {
         setPaletteOpen((v) => !v);
         return;
       }
+      if (
+        matchesShortcutCombo(e, settings.toggleActivityShortcut || "Ctrl+Shift+A")
+      ) {
+        e.preventDefault();
+        setIdleCollapsed(false);
+        setActivityDockOpen((v) => !v);
+        playSynthCue("toggleTab", settings.soundEffectsEnabled);
+        return;
+      }
       if (e.key === "Escape") {
         if (paletteOpen) {
           setPaletteOpen(false);
@@ -1158,6 +1336,11 @@ export default function App() {
         }
         if (isSnipping) {
           setIsSnipping(false);
+          return;
+        }
+        if (prefsOpen) {
+          setPrefsOpen(false);
+          return;
         }
         const now = Date.now();
         if (now - lastEscTimeRef.current <= 900) {
@@ -1222,8 +1405,11 @@ export default function App() {
     isElectron,
     isSnipping,
     paletteOpen,
+    prefsOpen,
     setMicMuted,
     settings.pushToTalk,
+    settings.soundEffectsEnabled,
+    settings.toggleActivityShortcut,
     shortcuts,
     voiceState,
   ]);
@@ -1240,20 +1426,6 @@ export default function App() {
   const handleResetShortcuts = useCallback(() => {
     setShortcuts(DEFAULT_SHORTCUTS);
   }, []);
-
-  const handleCopyTranscript = async (id: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedId(id);
-      window.setTimeout(() => setCopiedId((c) => (c === id ? null : c)), 1500);
-    } catch {
-      if (window.skydiveDesktop) {
-        await window.skydiveDesktop.writeClipboardText(text).catch(() => {});
-        setCopiedId(id);
-        window.setTimeout(() => setCopiedId((c) => (c === id ? null : c)), 1500);
-      }
-    }
-  };
 
   const pipSupported = typeof window !== "undefined" && "documentPictureInPicture" in window;
 
@@ -1291,7 +1463,14 @@ export default function App() {
       header.style.alignItems = "center";
       header.style.borderBottom = "1px solid rgba(255,255,255,0.1)";
       header.style.paddingBottom = "8px";
-      header.innerHTML = `<span style="font-size:13px;font-weight:600;">Skydive · Always On Top</span><span style="font-size:11px;color:#38bdf8;">Desktop Float</span>`;
+      const headerTitle = doc.createElement("span");
+      headerTitle.style.cssText = "font-size:13px;font-weight:600;";
+      headerTitle.textContent = "Skydive · Always On Top";
+      const headerBadge = doc.createElement("span");
+      headerBadge.style.cssText = "font-size:11px;color:#34d399;";
+      headerBadge.textContent = "Desktop Float";
+      header.appendChild(headerTitle);
+      header.appendChild(headerBadge);
 
       const controls = doc.createElement("div");
       controls.style.display = "flex";
@@ -1301,7 +1480,7 @@ export default function App() {
       voiceBtn.id = "skydive-pip-voice";
       voiceBtn.textContent = session.voiceState === "live" ? "End Voice" : "Start Voice";
       voiceBtn.style.cssText =
-        "flex:1;padding:8px 10px;border-radius:8px;border:none;background:#38bdf8;color:#082f49;font-weight:600;font-size:12px;cursor:pointer;";
+        "flex:1;padding:8px 10px;border-radius:8px;border:none;background:#10b981;color:#022c14;font-weight:600;font-size:12px;cursor:pointer;";
       voiceBtn.onclick = () => {
         toggleVoiceRef.current();
       };
@@ -1378,17 +1557,22 @@ export default function App() {
     const logEl = pipWindow.document.getElementById("skydive-pip-log");
     if (!logEl) return;
     const recent = session.transcripts.slice(-6);
-    if (recent.length === 0) return;
-    logEl.innerHTML = recent
-      .map(
-        (m) =>
-          `<div style="margin-bottom:8px;"><strong style="color:${
-            m.role === "user" ? "#38bdf8" : "#f8fafc"
-          };">${m.role === "user" ? "You" : "Skydive"}:</strong> ${m.text
-            .replace(/</g, "&lt;")
-            .replace(/>/g, "&gt;")}</div>`
-      )
-      .join("");
+    logEl.replaceChildren();
+    if (recent.length === 0) {
+      logEl.textContent = "Ready. Use Voice or Share Screen while working in any Windows app.";
+      return;
+    }
+    const pipDoc = pipWindow.document;
+    for (const m of recent) {
+      const row = pipDoc.createElement("div");
+      row.style.marginBottom = "8px";
+      const label = pipDoc.createElement("strong");
+      label.style.color = m.role === "user" ? "#34d399" : "#ecfdf5";
+      label.textContent = `${m.role === "user" ? "You" : "Skydive"}: `;
+      row.appendChild(label);
+      row.appendChild(pipDoc.createTextNode(m.text));
+      logEl.appendChild(row);
+    }
     logEl.scrollTop = logEl.scrollHeight;
   }, [pipWindow, session.isScreenSharing, session.transcripts, session.voiceState]);
 
@@ -1397,916 +1581,1078 @@ export default function App() {
     [shortcuts]
   );
 
+  const openPreferences = useCallback((section: PrefsSection = "transparency") => {
+    setPrefsSection(section);
+    setPrefsOpen(true);
+  }, []);
+
+  const handleOpenTool = useCallback(
+    (target: QuickToolTarget) => {
+      if (target === "apps") {
+        setHubSubTabRequest((prev) => ({ tab: "apps", nonce: prev.nonce + 1 }));
+        openPreferences("hub");
+        return;
+      }
+      openPreferences(target);
+    },
+    [openPreferences]
+  );
+
+  const handleRunPlaybookAction = useCallback(
+    (action: AppPlaybookAction) => {
+      if (action.kind === "offline") {
+        const hit = matchOfflineCommand(action.value);
+        if (hit) {
+          void hit.run().then((res) => {
+            if (!res.ok) {
+              void showDesktopNotification(action.label, res.message);
+            }
+          });
+          return;
+        }
+      }
+      if (action.kind === "hotkey") {
+        if (!window.skydiveDesktop) {
+          void showDesktopNotification(
+            action.label,
+            "Sending native hotkeys requires the Skydive Windows desktop app."
+          );
+          return;
+        }
+        void window.skydiveDesktop.executeDesktopAction({
+          actionType: "hotkey",
+          textOrKeys: action.value,
+        });
+        return;
+      }
+      setPrefsOpen(false);
+      void sessionSendAskQuery(action.value, { includeScreen: true });
+    },
+    [sessionSendAskQuery, showDesktopNotification]
+  );
+
+  const prefsNavItems: Array<{
+    id: PrefsSection;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: number;
+  }> = [
+    { id: "transparency", label: "General", icon: SlidersHorizontal },
+    {
+      id: "activity",
+      label: "Activity",
+      icon: Activity,
+      badge: session.runningCount + session.pendingApprovalCount,
+    },
+    { id: "god", label: "God Mode", icon: Zap },
+    { id: "hub", label: "Apps & Hub", icon: Layers },
+    { id: "office", label: "Office & Files", icon: FileText },
+    { id: "google", label: "Google", icon: Globe },
+    { id: "routines", label: "Routines", icon: CalendarClock },
+    { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
+    { id: "windows", label: "Windows", icon: Monitor },
+  ];
+
+  const activePrefsMeta =
+    prefsNavItems.find((item) => item.id === prefsSection) ?? prefsNavItems[0];
+
+  const handleMiniCmdSubmit = useCallback(
+    (cmd: string) => {
+      if (isElectron && window.skydiveDesktop?.executeGodAction) {
+        void session.runDirectGodTool(
+          "runShell",
+          { command: cmd, shell: "powershell", reason: cmd.slice(0, 60) },
+          cmd.slice(0, 72)
+        );
+      } else {
+        void session.sendAskQuery(cmd, { includeScreen: session.isScreenSharing });
+      }
+    },
+    [isElectron, session]
+  );
+
+  const visualsPaused = prefsOpen || isDocHidden || idleCollapsed;
+  const rainEnergyBoost = settings.audioReactiveRain
+    ? Math.min(
+        1,
+        (session.voiceState === "live" && !session.isMicMuted ? session.micLevel * 0.95 : 0) +
+          (session.activityPhase === "speaking" ? 0.42 : 0) +
+          (session.activityPhase === "running" || session.runningCount > 0 ? 0.35 : 0) +
+          (session.activityPhase === "thinking" ? 0.16 : 0)
+      )
+    : 0;
+
+  const snapAlignClass =
+    settings.snapCorner === "top-left"
+      ? "items-start justify-start"
+      : settings.snapCorner === "top-right"
+      ? "items-end justify-start"
+      : settings.snapCorner === "bottom-left"
+      ? "items-start justify-end"
+      : settings.snapCorner === "bottom-right"
+      ? "items-end justify-end"
+      : "items-center justify-center";
+
+  const handleCycleSnapCorner = useCallback(() => {
+    const order: OverlayCorner[] = [
+      "center",
+      "top-left",
+      "top-right",
+      "bottom-right",
+      "bottom-left",
+    ];
+    const idx = order.indexOf(settings.snapCorner);
+    const next = order[(idx + 1) % order.length];
+    updateSettings({ snapCorner: next });
+    playSynthCue("toggleTab", settings.soundEffectsEnabled);
+  }, [settings.snapCorner, settings.soundEffectsEnabled, updateSettings]);
+
+  // Dynamic transparent-area click-through so only the floating overlay captures mouse events on Windows
+  const lastIgnoreMouseRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    const fn = window.skydiveDesktop?.setIgnoreMouseDynamic;
+    if (!isElectron || !fn) return;
+    if (settings.clickThrough) {
+      lastIgnoreMouseRef.current = true;
+      return;
+    }
+    const modalOpen =
+      prefsOpen || isSnipping || paletteOpen || Boolean(session.pendingFileDiff);
+    if (modalOpen) {
+      if (lastIgnoreMouseRef.current !== false) {
+        lastIgnoreMouseRef.current = false;
+        fn(false);
+      }
+      return;
+    }
+    const setIgnore = (ignore: boolean) => {
+      if (lastIgnoreMouseRef.current === ignore) return;
+      lastIgnoreMouseRef.current = ignore;
+      fn(ignore);
+    };
+    const onMove = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const hitOverlay = Boolean(target?.closest?.('[data-interactive-surface="true"]'));
+      setIgnore(!hitOverlay);
+    };
+    const onLeave = () => setIgnore(true);
+    window.addEventListener("mousemove", onMove, { passive: true });
+    document.addEventListener("mouseleave", onLeave);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseleave", onLeave);
+    };
+  }, [isElectron, isSnipping, paletteOpen, prefsOpen, session.pendingFileDiff, settings.clickThrough]);
+
+  const overlaySurfaceRef = useRef<HTMLDivElement | null>(null);
+  const bannerRef = useRef<HTMLDivElement | null>(null);
+  const orbRef = useRef<HTMLButtonElement | null>(null);
+  const restoreBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  // Dynamic native window sizing so the Electron desktop app hugs ONLY the floating overlay
+  useEffect(() => {
+    const fit = window.skydiveDesktop?.fitOverlayBounds;
+    if (!isElectron || !fit) return;
+    const expanded =
+      prefsOpen || isSnipping || paletteOpen || Boolean(session.pendingFileDiff);
+    if (expanded) {
+      fit({ width: 1200, height: 800, expanded: true });
+      return;
+    }
+    const measureAndFit = () => {
+      const bRect = bannerRef.current?.getBoundingClientRect();
+      const extraH = bRect && bRect.height > 0 ? bRect.height + 10 : 0;
+      const minW = bRect && bRect.width > 0 ? bRect.width : 0;
+      if (!overlayVisible) {
+        const rect = restoreBtnRef.current?.getBoundingClientRect();
+        fit({
+          width: Math.max(minW, rect ? rect.width : 260),
+          height: (rect ? rect.height : 48) + extraH,
+          expanded: false,
+        });
+        return;
+      }
+      if (idleCollapsed) {
+        const rect = orbRef.current?.getBoundingClientRect();
+        fit({
+          width: Math.max(minW, rect ? rect.width : 56),
+          height: (rect ? rect.height : 56) + extraH,
+          expanded: false,
+        });
+        return;
+      }
+      const rect = overlaySurfaceRef.current?.getBoundingClientRect();
+      if (rect && rect.width > 0 && rect.height > 0) {
+        fit({
+          width: Math.max(minW, rect.width),
+          height: rect.height + extraH,
+          expanded: false,
+        });
+      }
+    };
+    const raf = requestAnimationFrame(measureAndFit);
+    const target = !overlayVisible
+      ? restoreBtnRef.current
+      : idleCollapsed
+      ? orbRef.current
+      : overlaySurfaceRef.current;
+    let observer: ResizeObserver | null = null;
+    if (target && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => measureAndFit());
+      observer.observe(target);
+    }
+    return () => {
+      cancelAnimationFrame(raf);
+      observer?.disconnect();
+    };
+  }, [
+    activityDockOpen,
+    idleCollapsed,
+    isElectron,
+    isSnipping,
+    overlayVisible,
+    paletteOpen,
+    prefsOpen,
+    session.pendingFileDiff,
+    session.pendingAction,
+    session.errorMessage,
+    session.haltedBanner,
+    settings.clickThrough,
+  ]);
+
   return (
-    <div className="min-h-screen flex flex-col hud-shell-bg text-slate-100 relative overflow-x-hidden">
+    <div
+      data-phosphor={settings.phosphorTheme}
+      className="min-h-screen flex flex-col hud-shell-bg text-emerald-50 relative overflow-hidden"
+    >
       <QuantumGlassDefs />
 
-      <div className="relative z-10 flex-1 flex flex-col min-h-0">
-      {/* Floating Apple macOS 27 Liquid Glass Top Navigation Bar */}
-      <div className="electron-drag px-4 pt-3 pb-1 shrink-0">
-        <header className="liquid-nav-shell liquid-refract-micro max-w-[1440px] mx-auto h-[54px] px-5 flex items-center justify-between gap-6">
-          <button
-            type="button"
-            onClick={() => setActiveTab("workspace")}
-            className="electron-no-drag font-display text-lg font-bold uppercase tracking-[0.14em] text-white/95 whitespace-nowrap shrink-0 hover:text-cyan-200 transition-colors"
-          >
-            Skydive
-          </button>
+      {/* Transparent Stage (no full-window background wallpaper or rain) */}
+      <div
+        ref={stageRef}
+        className="relative z-10 flex-1 flex flex-col min-h-screen w-full"
+      >
+        <video
+          ref={session.screenVideoRef}
+          autoPlay
+          muted
+          playsInline
+          className="fixed top-0 left-0 w-px h-px opacity-0 pointer-events-none"
+        />
 
-          <nav className="electron-no-drag hidden md:flex items-center gap-1 p-1 rounded-full bg-white/[0.04] border border-white/10 text-[12.5px] font-medium tracking-wide overflow-x-auto">
-            {(
-              [
-                { id: "workspace", label: "Workspace" },
-                { id: "office", label: "Office" },
-                { id: "google", label: "Google" },
-                { id: "hub", label: "Hub" },
-                { id: "routines", label: "Routines" },
-                { id: "god", label: "God Mode" },
-                { id: "shortcuts", label: "Shortcuts" },
-                { id: "transparency", label: "Prefs" },
-                { id: "windows", label: "Windows" },
-              ] as const
-            ).map((nav) => (
-              <button
-                key={nav.id}
-                type="button"
-                onClick={() => setActiveTab(nav.id)}
-                className={`whitespace-nowrap shrink-0 px-3 py-1.5 rounded-full transition-all duration-150 ${
-                  activeTab === nav.id
-                    ? nav.id === "god"
-                      ? "liquid-nav-active-god font-semibold"
-                      : "liquid-nav-active font-semibold"
-                    : "text-slate-300/80 hover:text-white hover:bg-white/[0.06]"
-                }`}
-              >
-                {nav.label}
-              </button>
-            ))}
-          </nav>
+        <AnnotationOverlay
+          annotations={session.annotations}
+          onRemoveAnnotation={session.removeAnnotation}
+          onClearAnnotations={session.clearAnnotations}
+        />
 
-          <div className="electron-no-drag flex items-center gap-2 shrink-0">
-            {isElectron && window.skydiveDesktop ? (
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => window.skydiveDesktop?.windowControl("hide")}
-                  className="px-2.5 py-1 text-xs text-slate-300 hover:text-white rounded-full hover:bg-white/10 transition-colors"
-                >
-                  Tray
-                </button>
-                <button
-                  type="button"
-                  onClick={() => window.skydiveDesktop?.windowControl("minimize")}
-                  className="px-2.5 py-1 text-xs text-slate-300 hover:text-white rounded-full hover:bg-white/10 transition-colors"
-                >
-                  Min
-                </button>
-                <button
-                  type="button"
-                  onClick={() => window.skydiveDesktop?.windowControl("close")}
-                  className="px-2.5 py-1 text-xs text-slate-300 hover:text-rose-200 rounded-full hover:bg-rose-500/20 transition-colors"
-                >
-                  Quit
-                </button>
-              </div>
-            ) : pipSupported ? (
-              <button
-                type="button"
-                onClick={launchPipOverlay}
-                className="hud-btn-primary inline-flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                Pop Out Overlay
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={handleToggleVoice}
-                className="hud-btn-primary inline-flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0"
-              >
-                <Mic className="w-3.5 h-3.5" />
-                {session.voiceState === "live" ? "End Voice" : "Start Voice"}
-              </button>
-            )}
-          </div>
-        </header>
-      </div>
+        {isSnipping && session.isScreenSharing && (
+          <RegionSnipper
+            videoRef={session.screenVideoRef}
+            onCancel={() => setIsSnipping(false)}
+            onConfirmRegion={(cropRect, prompt) => {
+              setIsSnipping(false);
+              void session.sendAskQuery(prompt, {
+                includeScreen: true,
+                cropRect,
+              });
+            }}
+          />
+        )}
 
-      {/* Mobile Liquid Glass Nav Strip */}
-      <div className="flex md:hidden items-center gap-1 overflow-x-auto mx-4 mt-2 mb-1 p-1 rounded-full bg-white/[0.06] backdrop-blur-xl border border-white/15 text-xs">
-        {(
-          [
-            { id: "workspace", label: "Workspace" },
-            { id: "office", label: "Office" },
-            { id: "google", label: "Google" },
-            { id: "hub", label: "Hub" },
-            { id: "routines", label: "Routines" },
-            { id: "god", label: "God Mode" },
-            { id: "shortcuts", label: "Shortcuts" },
-            { id: "transparency", label: "Prefs" },
-            { id: "windows", label: "Windows" },
-          ] as const
-        ).map((nav) => (
-          <button
-            key={nav.id}
-            type="button"
-            onClick={() => setActiveTab(nav.id)}
-            className={`px-3 py-1.5 rounded-full whitespace-nowrap transition-all ${
-              activeTab === nav.id
-                ? nav.id === "god"
-                  ? "liquid-nav-active-god font-semibold"
-                  : "liquid-nav-active font-semibold"
-                : "text-slate-300/80"
-            }`}
-          >
-            {nav.label}
-          </button>
-        ))}
-      </div>
-
-      {/* Emergency Halt / Takeover Banner */}
-      {session.haltedBanner && (
-        <div className="bg-amber-950/70 border-b border-amber-500/35 px-6 py-2 flex items-center gap-2 text-xs text-amber-200">
-          <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
-          <span>{session.haltedBanner}</span>
-        </div>
-      )}
-
-      {/* Error Banner */}
-      {session.errorMessage && (
-        <div className="bg-rose-950/70 border-b border-rose-500/30 px-6 py-2.5 flex items-center justify-between gap-4 text-xs text-rose-200">
-          <div className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-            <span>{session.errorMessage}</span>
-          </div>
-          <button
-            type="button"
-            onClick={session.dismissError}
-            className="p-1 rounded hover:bg-rose-500/20 text-rose-300"
-            aria-label="Dismiss error"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Main Content */}
-      <main className="flex-1 flex flex-col min-h-0">
-        {activeTab === "workspace" && (
-          <div className="flex-1 flex flex-col lg:flex-row min-h-0">
-            {/* Left/Center Multitasking Stage + Floating Always-On-Top Overlay */}
-            <div className="flex-1 flex flex-col min-w-0 p-4 lg:p-6 gap-4">
-              {/* Compact Workspace Control Strip */}
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3 text-xs text-slate-400">
-                  <span className="font-medium text-slate-200">
-                    {session.isScreenSharing ? "Live Screen Feed" : "Desktop Multitasking Canvas"}
-                  </span>
-                  {session.screenResolution && (
-                    <span>· {session.screenResolution}</span>
-                  )}
-                  <span className="text-amber-300 font-medium">
-                    · God Mode (Admin)
-                  </span>
-                  {session.isScreenSharing && session.voiceState === "live" && (
-                    <span className="text-sky-400 tabular-nums">
-                      · {session.framesSentCount} frames synced
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  {session.isScreenSharing && (
-                    <button
-                      type="button"
-                      onClick={() => setIsSnipping((s) => !s)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
-                        isSnipping
-                          ? "bg-sky-500 text-slate-950 border-sky-400"
-                          : "bg-[#131924] border-white/10 text-slate-200 hover:bg-white/10"
-                      }`}
-                    >
-                      <Crop className="w-3.5 h-3.5" />
-                      {isSnipping ? "Cancel Snip" : "Snip Region"}
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => setDemoCursorCount((c) => c + 1)}
-                    className="liquid-btn-glass inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium text-cyan-100 whitespace-nowrap shrink-0"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-cyan-300" />
-                    Preview AI Cursor
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setOverlayVisible((v) => !v)}
-                    className="liquid-btn-glass inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium text-slate-100 whitespace-nowrap shrink-0"
-                  >
-                    <Pin className="w-3.5 h-3.5 text-cyan-300" />
-                    {overlayVisible ? "Hide Overlay" : "Show Overlay"}
-                  </button>
-
-                  {settings.clickThrough && (
-                    <button
-                      type="button"
-                      onClick={() => updateSettings({ clickThrough: false })}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium bg-amber-500/20 backdrop-blur-md border border-amber-300/45 text-amber-100 hover:bg-amber-500/30 transition-colors whitespace-nowrap shrink-0"
-                    >
-                      Unlock Click-Through
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Stage Viewport (Concentric Outer Shell) */}
-              <div
-                ref={stageRef}
-                className="relative flex-1 min-h-[480px] rounded-[24px] border border-cyan-200/20 desktop-canvas-grid overflow-hidden shadow-[0_24px_64px_-16px_rgba(0,0,0,0.72),inset_0_1px_0.5px_rgba(255,255,255,0.2)]"
-              >
-                <video
-                  ref={session.screenVideoRef}
-                  autoPlay
-                  muted
-                  playsInline
-                  className={`w-full h-full object-contain bg-black/80 ${
-                    session.isScreenSharing ? "block" : "hidden"
-                  }`}
-                />
-
-                <AnnotationOverlay
-                  annotations={session.annotations}
-                  onRemoveAnnotation={session.removeAnnotation}
-                  onClearAnnotations={session.clearAnnotations}
-                />
-
-                {isSnipping && session.isScreenSharing && (
-                  <RegionSnipper
-                    videoRef={session.screenVideoRef}
-                    onCancel={() => setIsSnipping(false)}
-                    onConfirmRegion={(cropRect, prompt) => {
-                      setIsSnipping(false);
-                      void session.sendAskQuery(prompt, {
-                        includeScreen: true,
-                        cropRect,
-                      });
-                    }}
-                  />
-                )}
-
-                {!session.isScreenSharing && (
-                  <div className="absolute inset-0 p-6 lg:p-8 flex flex-col justify-between pointer-events-auto">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-4xl">
-                      <div className="quantum-glass hud-reticle-corners rounded-[22px] p-5 space-y-3">
-                        <div className="flex items-center justify-between border-b border-white/10 pb-2.5 text-xs text-slate-300/80">
-                          <span className="font-display text-sm font-semibold tracking-wider text-white uppercase">
-                            Skydive Desktop · Windows
-                          </span>
-                          <span className="font-mono text-cyan-200/90">Esc × 2 to Halt</span>
-                        </div>
-                        <div className="space-y-2 text-xs font-mono text-slate-200/90 leading-relaxed">
-                          <p>
-                            1. God Mode executes elevated PowerShell/CMD commands, process &amp; window tiling, and local file operations.
-                          </p>
-                          <p>
-                            2. Win32 SendInput automates clicks, drags, scroll, Unicode typing, hotkeys, clipboard, and screen pointers.
-                          </p>
-                          <p>
-                            3. Replay recurring workflows with 1-click Macros or capture system meeting audio.
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="quantum-glass hud-reticle-corners rounded-[22px] p-5 space-y-3">
-                        <div className="flex items-center justify-between border-b border-white/10 pb-2.5 text-xs text-slate-300/80">
-                          <span className="font-display text-sm font-semibold tracking-wider text-white uppercase">
-                            Quick Controls &amp; Hotkeys
-                          </span>
-                          <span className="font-mono text-cyan-200/90">Windows 10/11</span>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2.5 text-xs">
-                          {shortcuts.slice(0, 4).map((sc) => (
-                            <button
-                              key={sc.id}
-                              type="button"
-                              onClick={() => executeShortcutAction(sc.id)}
-                              className="text-left p-2.5 rounded-[14px] bg-[#040a16]/55 backdrop-blur-md border border-white/12 hover:border-cyan-300/55 hover:bg-white/[0.06] transition-all"
-                            >
-                              <div className="text-slate-100 font-medium truncate">
-                                {sc.label}
-                              </div>
-                              <div className="font-mono text-[11px] text-cyan-300 mt-1">
-                                {sc.combo}
-                              </div>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="quantum-glass hud-reticle-corners flex flex-wrap items-center justify-between gap-4 rounded-[20px] px-5 py-3.5">
-                      <div className="flex items-center gap-3 text-xs text-slate-200/90">
-                        <Monitor className="w-4 h-4 text-cyan-300 shrink-0" />
-                        <span>
-                          Share a monitor or window for live God Mode automation, system audio, and on-screen visual pointers. Press{" "}
-                          <kbd className="px-1.5 py-0.5 rounded-md bg-black/40 border border-white/20 font-mono text-[11px] text-cyan-200">
-                            {toggleOverlayShortcut}
-                          </kbd>{" "}
-                          to toggle the overlay.
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleToggleScreenShare}
-                        className="hud-btn-primary px-4 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0"
-                      >
-                        Share Window or Screen
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {overlayVisible && !isSnipping && (
-                  <FloatingOverlay
-                    settings={settings}
-                    shortcuts={shortcuts}
-                    voiceState={session.voiceState}
-                    isMicMuted={session.isMicMuted}
-                    isScreenSharing={session.isScreenSharing}
-                    isSystemAudioActive={session.isSystemAudioActive}
-                    isSendingQuery={session.isSendingQuery}
-                    micLevel={session.micLevel}
-                    transcripts={session.transcripts}
-                    pendingAction={session.pendingAction}
-                    taskPlan={session.taskPlan}
-                    onApproveAction={() => void session.approvePendingAction()}
-                    onDenyAction={session.denyPendingAction}
-                    onTogglePlanPause={session.toggleTaskPlanPause}
-                    onToggleTaskStep={session.toggleTaskStepStatus}
-                    onClearTaskPlan={session.clearTaskPlan}
-                    onSavePlanAsMacro={handleSavePlanAsMacro}
-                    onToggleVoice={handleToggleVoice}
-                    onToggleMute={session.toggleMicMute}
-                    onPushToTalkChange={(talking) => session.setMicMuted(!talking)}
-                    onToggleScreenShare={handleToggleScreenShare}
-                    onStartSnipRegion={handleStartSnipRegion}
-                    onCaptureAndAsk={handleCaptureAndAsk}
-                    onSendPrompt={(text, customImage) =>
-                      void session.sendAskQuery(text, {
-                        includeScreen: true,
-                        customImage,
-                      })
-                    }
-                    onUpdateSettings={updateSettings}
-                    onSelectProfile={handleSelectProfile}
-                    containerRef={stageRef}
-                  />
-                )}
-              </div>
-            </div>
-
-            {/* Right Liquid Acrylic Sidebar */}
-            <aside className="liquid-sidebar w-full lg:w-80 border-t lg:border-t-0 lg:border-l border-white/12 flex flex-col shrink-0">
-              <div className="p-4 border-b border-white/10 space-y-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-                    <Eye className="w-3.5 h-3.5 text-sky-400" />
-                    Overlay Transparency
-                  </span>
-                  <span className="text-xs font-mono tabular-nums text-sky-400">
-                    {Math.round(settings.opacity * 100)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={15}
-                  max={100}
-                  value={Math.round(settings.opacity * 100)}
-                  onChange={(e) =>
-                    updateSettings({ opacity: Number(e.target.value) / 100 })
-                  }
-                  aria-label="Global Overlay Opacity"
-                  className="skydive-slider w-full"
-                />
-                <div className="flex items-center justify-between text-[11px] text-slate-400">
-                  <button
-                    type="button"
-                    onClick={() => updateSettings({ opacity: 0.3 })}
-                    className="hover:text-slate-200 transition-colors"
-                  >
-                    Ghost 30%
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => updateSettings({ opacity: 0.75 })}
-                    className="hover:text-slate-200 transition-colors"
-                  >
-                    Balanced 75%
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => updateSettings({ opacity: 1 })}
-                    className="hover:text-slate-200 transition-colors"
-                  >
-                    Solid 100%
-                  </button>
-                </div>
-              </div>
-
-              {/* Active Shortcut Quick Reference */}
-              <div className="p-4 border-b border-white/10 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-                    <Keyboard className="w-3.5 h-3.5 text-sky-400" />
-                    Active Hotkeys
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab("shortcuts")}
-                    className="text-[11px] text-sky-400 hover:text-sky-300"
-                  >
-                    Customize
-                  </button>
-                </div>
-                <div className="space-y-1.5 text-xs">
-                  {shortcuts.slice(0, 4).map((s) => (
-                    <div
-                      key={s.id}
-                      className="flex items-center justify-between gap-2 text-slate-400"
-                    >
-                      <span className="truncate">{s.label}</span>
-                      <kbd className="font-mono text-[11px] text-slate-200 bg-[#0B0F17] border border-white/10 px-1.5 py-0.5 rounded shrink-0">
-                        {s.combo}
-                      </kbd>
-                    </div>
-                  ))}
-                  <div className="flex items-center justify-between gap-2 text-slate-400">
-                    <span className="truncate">Emergency Halt</span>
-                    <kbd className="font-mono text-[11px] text-amber-300 bg-[#0B0F17] border border-amber-400/20 px-1.5 py-0.5 rounded shrink-0">
-                      Esc × 2
-                    </kbd>
-                  </div>
-                </div>
-              </div>
-
-              {/* Transcript / Macros Liquid Glass Segmented Switcher */}
-              <div className="px-4 py-2.5 border-b border-white/10 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1 p-1 rounded-full bg-black/35 border border-white/12 shadow-inner">
-                  <button
-                    type="button"
-                    onClick={() => setSidebarView("transcript")}
-                    className={`px-3 py-1 rounded-full text-xs font-medium transition-all ${
-                      sidebarView === "transcript"
-                        ? "liquid-nav-active font-semibold"
-                        : "text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    Transcript
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSidebarView("macros")}
-                    className={`px-3 py-1 rounded-full text-xs font-medium transition-all ${
-                      sidebarView === "macros"
-                        ? "liquid-nav-active font-semibold"
-                        : "text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    Macros ({macros.length})
-                  </button>
-                </div>
-
-                {sidebarView === "transcript" && (
-                  <button
-                    type="button"
-                    onClick={session.clearTranscripts}
-                    disabled={session.transcripts.length === 0}
-                    className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200 disabled:opacity-40"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    Clear
-                  </button>
-                )}
-              </div>
-
-              {/* Sidebar Body */}
-              {sidebarView === "transcript" ? (
-                <div className="flex-1 flex flex-col min-h-[220px]">
-                  <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
-                    {session.transcripts.length === 0 ? (
-                      <div className="text-slate-500 text-center py-8 space-y-2">
-                        <p>No messages recorded yet.</p>
-                        <p className="text-[11px]">
-                          Use Start Voice, Snip Region, or run a saved Macro.
-                        </p>
-                      </div>
-                    ) : (
-                      session.transcripts.map((item) => (
-                        <div key={item.id} className="space-y-1">
-                          <div className="flex items-center justify-between text-[11px] text-slate-400">
-                            <span className="font-medium text-slate-300">
-                              {item.role === "user"
-                                ? "You"
-                                : item.role === "assistant"
-                                ? "Skydive"
-                                : "System"}
-                              {item.hasScreenContext ? " · Visual" : ""}
-                            </span>
-                            <div className="flex items-center gap-2">
-                              {item.role === "assistant" && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void handleCopyTranscript(item.id, item.text)
-                                  }
-                                  title="Copy response"
-                                  className="text-slate-400 hover:text-slate-200"
-                                >
-                                  {copiedId === item.id ? (
-                                    <Check className="w-3 h-3 text-emerald-400" />
-                                  ) : (
-                                    <Copy className="w-3 h-3" />
-                                  )}
-                                </button>
-                              )}
-                              <span className="font-mono tabular-nums">
-                                {item.timestamp}
-                              </span>
-                            </div>
-                          </div>
-                          {item.imagePreviewUrl && (
-                            <img
-                              src={item.imagePreviewUrl}
-                              alt="Visual attachment"
-                              referrerPolicy="no-referrer"
-                              className="max-h-24 rounded border border-white/10 object-contain"
-                            />
-                          )}
-                          <p className="text-slate-200 leading-relaxed whitespace-pre-wrap">
-                            {item.text}
-                          </p>
-                        </div>
-                      ))
-                    )}
-                  </div>
-
-                  {session.voiceState === "error" && (
-                    <div className="p-3 border-t border-white/10">
-                      <button
-                        type="button"
-                        onClick={() => void session.startVoiceSession()}
-                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-white/10 text-slate-200 hover:bg-white/15"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        Reconnect Voice Stream
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="flex-1 flex flex-col min-h-[220px] overflow-y-auto p-4 space-y-4">
-                  <form onSubmit={handleAddCustomMacro} className="space-y-2">
-                    <input
-                      type="text"
-                      value={newMacroName}
-                      onChange={(e) => setNewMacroName(e.target.value)}
-                      placeholder="Macro name (e.g. Clean Downloads)"
-                      className="w-full bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
-                    />
-                    <textarea
-                      rows={2}
-                      value={newMacroPrompt}
-                      onChange={(e) => setNewMacroPrompt(e.target.value)}
-                      placeholder="Steps or prompt to replay..."
-                      className="w-full bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
-                    />
-                    <button
-                      type="submit"
-                      disabled={!newMacroName.trim() || !newMacroPrompt.trim()}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500 text-slate-950 hover:bg-sky-400 disabled:opacity-40 transition-colors"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Save Macro
-                    </button>
-                  </form>
-
-                  <div className="space-y-2">
-                    {macros.map((macro) => (
-                      <div
-                        key={macro.id}
-                        className="p-3 rounded-lg bg-[#0B0F17] border border-white/10 space-y-2"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-slate-200 truncate">
-                            {macro.name}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteMacro(macro.id)}
-                            className="text-slate-500 hover:text-rose-400"
-                            aria-label="Delete macro"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                        <p className="text-[11px] text-slate-400 line-clamp-2">
-                          {macro.prompt}
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => handleRunMacro(macro)}
-                          className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-white/10 text-slate-200 hover:bg-sky-500 hover:text-slate-950 transition-colors"
-                        >
-                          <Play className="w-3 h-3" />
-                          Run Macro
-                        </button>
-                      </div>
-                    ))}
-                  </div>
+        {/* Main Minimal Stage: Single Matrix Overlay Shell with Activity Tab Stuck on Right */}
+        <main
+          className={`relative z-20 flex-1 flex flex-col ${
+            isElectron && !prefsOpen && !paletteOpen && !isSnipping
+              ? "items-center justify-center p-1.5"
+              : `${snapAlignClass} p-4 lg:p-6`
+          } gap-2 transition-all duration-200 ${
+            prefsOpen ? "opacity-20 pointer-events-none scale-[0.985]" : "opacity-100"
+          }`}
+        >
+          {/* Transient Halt / Error Notices (only shown when triggered) */}
+          {(session.haltedBanner || session.errorMessage || settings.clickThrough) && (
+            <div ref={bannerRef} data-interactive-surface="true" className="w-full max-w-[532px] flex flex-col gap-2">
+              {session.haltedBanner && (
+                <div className="rounded-xl bg-amber-950/80 border border-amber-500/35 px-4 py-2 flex items-center gap-2 text-xs text-amber-200 backdrop-blur-md">
+                  <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>{session.haltedBanner}</span>
                 </div>
               )}
-            </aside>
+
+              {session.errorMessage && (
+                <div className="rounded-xl bg-rose-950/80 border border-rose-500/35 px-4 py-2 flex items-center justify-between gap-3 text-xs text-rose-200 backdrop-blur-md">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                    <span className="truncate">{session.errorMessage}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={session.dismissError}
+                    className="p-1 rounded hover:bg-rose-500/20 text-rose-300 shrink-0"
+                    aria-label="Dismiss error"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {settings.clickThrough && (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => updateSettings({ clickThrough: false })}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium bg-amber-500/20 backdrop-blur-md border border-amber-300/45 text-amber-100 hover:bg-amber-500/30 transition-colors"
+                  >
+                    Unlock Click-Through
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {overlayVisible && !isSnipping ? (
+            idleCollapsed ? (
+              <button
+                ref={orbRef}
+                type="button"
+                data-interactive-surface="true"
+                onClick={() => {
+                  lastInteractionRef.current = Date.now();
+                  setIdleCollapsed(false);
+                }}
+                onMouseEnter={() => {
+                  lastInteractionRef.current = Date.now();
+                  setIdleCollapsed(false);
+                }}
+                title="Wake Skydive overlay"
+                aria-label="Wake Skydive overlay"
+                className="hud-orb-idle w-10 h-10 rounded-full bg-emerald-400/85 hover:bg-emerald-300 text-[#021208] flex items-center justify-center transition-transform hover:scale-110"
+              >
+                <span className="w-2.5 h-2.5 rounded-full bg-[#e2fff0]" />
+              </button>
+            ) : (
+            <div ref={overlaySurfaceRef} data-interactive-surface="true" className="max-w-full overflow-x-auto p-1 flex flex-col items-start gap-2">
+              {/* Dedicated Focused App Monitor Dock sitting above the overlay */}
+              {(() => {
+                const focusedProcess = (session.activeWindowInfo?.processName || "").trim();
+                const focusedTitle = (session.activeWindowInfo?.title || "").trim();
+                const focusedLabel = focusedProcess || focusedTitle || "Desktop Monitor";
+                const haystack = `${focusedProcess} ${focusedTitle}`.toLowerCase();
+                const matchedProfile = (settings.perAppProfiles || []).find(
+                  (p) => p.enabled && p.appMatch.trim() && haystack.includes(p.appMatch.trim().toLowerCase())
+                );
+                const modeLabel = matchedProfile
+                  ? matchedProfile.mode === "trusted"
+                    ? "Trusted"
+                    : matchedProfile.mode === "confirm_all"
+                    ? "Confirm"
+                    : "Read-Only"
+                  : settings.godAutonomy === "full_auto"
+                  ? "Full Auto"
+                  : "Safe";
+                const modeBadgeClass = matchedProfile
+                  ? matchedProfile.mode === "readonly"
+                    ? "bg-rose-500/20 text-rose-200 hover:bg-rose-500/30"
+                    : matchedProfile.mode === "confirm_all"
+                    ? "bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
+                    : "bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30"
+                  : "bg-emerald-400/20 text-emerald-200 hover:bg-emerald-400/30";
+                const failedRecent = session.activityFeed.slice(0, 3).some((i) => i.status === "failed");
+
+                const cycleFocusedMode = () => {
+                  const appKey = (focusedProcess || focusedTitle.split(" - ").pop() || "").trim().toLowerCase();
+                  if (!appKey) {
+                    updateSettings({
+                      godAutonomy: settings.godAutonomy === "full_auto" ? "confirm_destructive" : "full_auto",
+                    });
+                    return;
+                  }
+                  const list = settings.perAppProfiles || [];
+                  const existing = list.find((p) => p.appMatch.toLowerCase() === appKey);
+                  if (!existing) {
+                    updateSettings({
+                      perAppProfiles: [
+                        { id: `app-${Date.now()}`, appMatch: appKey, mode: "confirm_all", enabled: true },
+                        ...list,
+                      ],
+                    });
+                  } else {
+                    const nextMode: PerAppPermissionProfile["mode"] =
+                      existing.mode === "trusted"
+                        ? "confirm_all"
+                        : existing.mode === "confirm_all"
+                        ? "readonly"
+                        : "trusted";
+                    updateSettings({
+                      perAppProfiles: list.map((p) =>
+                        p.id === existing.id ? { ...p, mode: nextMode, enabled: true } : p
+                      ),
+                    });
+                  }
+                  playSynthCue("toggleTab", settings.soundEffectsEnabled);
+                };
+
+                return (
+                  <div className="w-full flex items-center justify-between gap-2 flex-wrap">
+                    <div
+                      role="status"
+                      aria-label="Focused app monitor dock"
+                      className="electron-drag inline-flex items-center gap-2 max-w-full px-2.5 py-1 rounded-full bg-[#020c06]/80 backdrop-blur-md text-[10px] font-mono shadow-[0_6px_22px_-8px_rgba(0,0,0,0.85)]"
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          failedRecent
+                            ? "bg-amber-400 animate-ping"
+                            : session.runningCount > 0
+                            ? "bg-emerald-300 animate-pulse shadow-[0_0_8px_rgba(52,255,152,0.9)]"
+                            : "bg-emerald-400/80"
+                        }`}
+                      />
+                      <span className="text-emerald-400/75 uppercase tracking-wider shrink-0">
+                        Focus
+                      </span>
+                      <span
+                        title={focusedTitle || focusedLabel}
+                        className="text-emerald-50 font-medium truncate max-w-[180px] sm:max-w-[260px]"
+                      >
+                        {focusedLabel}
+                      </span>
+                      {failedRecent && (
+                        <span className="text-amber-300 shrink-0">· retrying</span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={cycleFocusedMode}
+                        title="Click to cycle permission mode for the focused app"
+                        className={`electron-no-drag px-2 py-0.5 rounded-full font-semibold transition-colors shrink-0 ${modeBadgeClass}`}
+                      >
+                        {modeLabel}
+                      </button>
+                    </div>
+
+                    {isElectron && window.skydiveDesktop && (
+                      <div className="electron-no-drag inline-flex items-center gap-0.5 rounded-full bg-[#020c06]/80 backdrop-blur-md px-1.5 py-1 shadow-[0_6px_22px_-8px_rgba(0,0,0,0.85)]">
+                        {session.annotations.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={session.clearAnnotations}
+                            title="Clear full-desktop annotation pointers"
+                            className="px-2 py-0.5 text-[10px] font-semibold text-sky-200 hover:text-sky-100 rounded-full bg-sky-500/20 hover:bg-sky-500/30 transition-colors"
+                          >
+                            Clear ({session.annotations.length})
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => window.skydiveDesktop?.windowControl("hide")}
+                          className="px-2 py-0.5 text-[10px] text-emerald-300/75 hover:text-emerald-100 rounded-full hover:bg-emerald-500/15 transition-colors"
+                        >
+                          Tray
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => window.skydiveDesktop?.windowControl("minimize")}
+                          className="px-2 py-0.5 text-[10px] text-emerald-300/75 hover:text-emerald-100 rounded-full hover:bg-emerald-500/15 transition-colors"
+                        >
+                          Min
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => window.skydiveDesktop?.windowControl("close")}
+                          className="px-2 py-0.5 text-[10px] text-emerald-300/75 hover:text-rose-200 rounded-full hover:bg-rose-500/20 transition-colors"
+                        >
+                          Quit
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              <div
+                style={{
+                  backdropFilter: `blur(${Math.max(8, Math.round(settings.backdropBlur * 0.6))}px) saturate(155%)`,
+                  WebkitBackdropFilter: `blur(${Math.max(8, Math.round(settings.backdropBlur * 0.6))}px) saturate(155%)`,
+                }}
+                className={`liquid-overlay-window relative inline-flex flex-row flex-nowrap items-stretch rounded-[18px] overflow-hidden bg-[#010904]/45 ${
+                  session.activityPhase === "awaiting_approval" || Boolean(session.pendingAction)
+                    ? "hud-state-approval"
+                    : session.voiceState === "live" && !session.isMicMuted
+                    ? "hud-state-voice"
+                    : ""
+                }`}
+              >
+                {/* Surreal Falling Matrix Rain dissolving to zero at the bottom line */}
+                <MatrixRainCanvas
+                  variant="overlay"
+                  density={settings.matrixDensity}
+                  glow={settings.matrixGlow}
+                  energyBoost={rainEnergyBoost}
+                  paused={visualsPaused}
+                  className="absolute inset-0 w-full h-full z-0 opacity-95"
+                />
+
+                <FloatingOverlay
+                  docked
+                  settings={settings}
+                  shortcuts={shortcuts}
+                  voiceState={session.voiceState}
+                  isMicMuted={session.isMicMuted}
+                  isScreenSharing={session.isScreenSharing}
+                  isSystemAudioActive={session.isSystemAudioActive}
+                  isSendingQuery={session.isSendingQuery}
+                  micLevel={session.micLevel}
+                  audioBandsRef={session.audioBandsRef}
+                  visualsPaused={visualsPaused}
+                  transcripts={session.transcripts}
+                  pendingAction={session.pendingAction}
+                  taskPlan={session.taskPlan}
+                  activityPhase={session.activityPhase}
+                  runningCount={session.runningCount}
+                  pendingApprovalCount={session.pendingApprovalCount}
+                  activeCommandSummary={
+                    session.activityFeed.find((i) => i.status === "running")?.summary
+                  }
+                  activityDockOpen={activityDockOpen}
+                  onCycleSnapCorner={handleCycleSnapCorner}
+                  onCollapseToOrb={() => setIdleCollapsed(true)}
+                  onOpenPreferences={() => openPreferences("transparency")}
+                  onOpenActivity={() => setActivityDockOpen(true)}
+                  onApproveAction={() => void session.approvePendingAction()}
+                  onDenyAction={session.denyPendingAction}
+                  onTogglePlanPause={session.toggleTaskPlanPause}
+                  onToggleTaskStep={session.toggleTaskStepStatus}
+                  onClearTaskPlan={session.clearTaskPlan}
+                  onSavePlanAsMacro={handleSavePlanAsMacro}
+                  onSteerTask={session.steerActiveTask}
+                  onToggleVoice={handleToggleVoice}
+                  onToggleMute={session.toggleMicMute}
+                  onPushToTalkChange={(talking) => session.setMicMuted(!talking)}
+                  onToggleScreenShare={handleToggleScreenShare}
+                  onStartSnipRegion={handleStartSnipRegion}
+                  onCaptureAndAsk={handleCaptureAndAsk}
+                  onSendPrompt={(text, customImage) =>
+                    void session.sendAskQuery(text, {
+                      includeScreen: true,
+                      customImage,
+                    })
+                  }
+                  activeForegroundApp={activeForegroundApp}
+                  onOpenTool={handleOpenTool}
+                  onOpenPalette={() => setPaletteOpen(true)}
+                  onRunPlaybookAction={handleRunPlaybookAction}
+                  onUpdateSettings={updateSettings}
+                  onSelectProfile={handleSelectProfile}
+                  containerRef={stageRef}
+                />
+
+                {activityDockOpen ? (
+                  <MiniActivityCmdline
+                    items={session.activityFeed}
+                    phase={session.activityPhase}
+                    liveThoughtText={session.liveThoughtText}
+                    runningCount={session.runningCount}
+                    pendingApprovalCount={session.pendingApprovalCount}
+                    pendingAction={session.pendingAction}
+                    pendingFileDiff={session.pendingFileDiff}
+                    settings={settings}
+                    isElectron={isElectron}
+                    onRunCommand={handleMiniCmdSubmit}
+                    onCancelItem={session.cancelActivityItem}
+                    onApproveAction={() => void session.approvePendingAction()}
+                    onDenyAction={session.denyPendingAction}
+                    onApproveFileDiff={() => void session.approvePendingFileDiff()}
+                    onRejectFileDiff={session.rejectPendingFileDiff}
+                    onClearFeed={session.clearActivityFeed}
+                    onExpandFull={() => openPreferences("activity")}
+                    onClose={() => {
+                      setActivityDockOpen(false);
+                      playSynthCue("toggleTab", settings.soundEffectsEnabled);
+                    }}
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActivityDockOpen(true);
+                      playSynthCue("toggleTab", settings.soundEffectsEnabled);
+                    }}
+                    title={`Open Activity side tab (${settings.toggleActivityShortcut || "Ctrl+Shift+A"})`}
+                    aria-label="Open Activity side tab"
+                    className="relative z-10 w-6 shrink-0 bg-black/20 hover:bg-emerald-500/20 text-emerald-300 flex flex-col items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Activity className="w-3 h-3 shrink-0" />
+                    <span className="font-mono text-[9px] tracking-[0.2em] uppercase [writing-mode:vertical-rl] rotate-180 select-none">
+                      Activity
+                    </span>
+                    {session.runningCount + session.pendingApprovalCount > 0 && (
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full animate-pulse ${
+                          session.pendingApprovalCount > 0 ? "bg-amber-400" : "bg-emerald-400"
+                        }`}
+                      />
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
+            )
+          ) : (
+            !isSnipping && (
+              <button
+                ref={restoreBtnRef}
+                type="button"
+                data-interactive-surface="true"
+                onClick={() => setOverlayVisible(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium text-emerald-50 bg-[#020e07]/80 backdrop-blur-md hover:bg-emerald-500/25 shadow-[0_12px_36px_-10px_rgba(0,0,0,0.8),0_0_24px_-8px_rgba(34,245,130,0.4)] transition-colors"
+              >
+                <Pin className="w-3.5 h-3.5 text-emerald-300" />
+                Show Skydive Overlay ({toggleOverlayShortcut})
+              </button>
+            )
+          )}
+        </main>
+
+        {/* Preferences Modal (only opens when requested) */}
+        {prefsOpen && (
+          <div
+            className="fixed inset-0 z-50 bg-black/20 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setPrefsOpen(false);
+            }}
+          >
+            <div className="w-full max-w-[1160px] h-[min(88vh,800px)] rounded-[24px] border border-emerald-400/25 bg-[#031008]/95 shadow-[0_32px_96px_-16px_rgba(0,0,0,0.9),0_0_48px_-18px_rgba(16,185,129,0.28)] overflow-hidden flex flex-col">
+              {/* Preferences Header */}
+              <div className="electron-drag px-5 py-3.5 border-b border-emerald-400/15 flex items-center justify-between gap-4 shrink-0 bg-emerald-500/[0.04]">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <SlidersHorizontal className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span className="text-sm font-semibold text-emerald-50 whitespace-nowrap">
+                    Skydive Preferences
+                  </span>
+                  <span className="text-xs text-emerald-300/60 hidden sm:inline">
+                    · {activePrefsMeta.label}
+                  </span>
+                </div>
+
+                <div className="electron-no-drag flex items-center gap-2 shrink-0">
+                  {pipSupported && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPrefsOpen(false);
+                        void launchPipOverlay();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium bg-black/40 border border-emerald-400/20 text-emerald-100 hover:bg-emerald-500/15 transition-colors whitespace-nowrap"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      Pop Out
+                    </button>
+                  )}
+
+                  {isElectron && window.skydiveDesktop && (
+                    <div className="hidden sm:flex items-center gap-1 border-r border-emerald-400/15 pr-2 mr-1">
+                      <button
+                        type="button"
+                        onClick={() => window.skydiveDesktop?.windowControl("hide")}
+                        className="px-2 py-1 text-[11px] text-emerald-300/70 hover:text-emerald-100 rounded-md hover:bg-emerald-500/15"
+                      >
+                        Tray
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => window.skydiveDesktop?.windowControl("minimize")}
+                        className="px-2 py-1 text-[11px] text-emerald-300/70 hover:text-emerald-100 rounded-md hover:bg-emerald-500/15"
+                      >
+                        Min
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => window.skydiveDesktop?.windowControl("close")}
+                        className="px-2 py-1 text-[11px] text-emerald-300/70 hover:text-rose-200 rounded-md hover:bg-rose-500/20"
+                      >
+                        Quit
+                      </button>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setPrefsOpen(false)}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-emerald-400 text-[#021409] hover:bg-emerald-300 transition-colors"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+
+              {/* Preferences Body: Sidebar + Panel Content */}
+              <div className="flex-1 flex flex-col md:flex-row min-h-0">
+                <aside className="md:w-52 border-b md:border-b-0 md:border-r border-emerald-400/15 p-2.5 flex md:flex-col gap-1 overflow-x-auto md:overflow-y-auto shrink-0 bg-black/30">
+                  {prefsNavItems.map((item) => {
+                    const Icon = item.icon;
+                    const active = prefsSection === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setPrefsSection(item.id)}
+                        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                          active
+                            ? item.id === "god"
+                              ? "bg-amber-400/15 text-amber-200 border border-amber-400/30"
+                              : "bg-emerald-500/18 text-emerald-100 border border-emerald-400/35"
+                            : "text-emerald-300/65 border border-transparent hover:text-emerald-50 hover:bg-emerald-500/10"
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <Icon className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        {item.badge !== undefined && item.badge > 0 && (
+                          <span
+                            className={`px-1.5 rounded-full text-[10px] font-bold tabular-nums ${
+                              session.pendingApprovalCount > 0
+                                ? "bg-amber-400 text-slate-950"
+                                : "bg-emerald-400 text-[#021208]"
+                            }`}
+                          >
+                            {item.badge}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </aside>
+
+                <div className="flex-1 overflow-y-auto min-w-0">
+                  {prefsSection === "transparency" && (
+                    <TransparencyPanel
+                      settings={settings}
+                      isElectron={isElectron}
+                      openAtLogin={openAtLogin}
+                      onToggleOpenAtLogin={() => void handleToggleOpenAtLogin()}
+                      onUpdateSettings={updateSettings}
+                      onSelectProfile={handleSelectProfile}
+                    />
+                  )}
+
+                  {prefsSection === "activity" && (
+                    <ExecutionViewer
+                      items={session.activityFeed}
+                      phase={session.activityPhase}
+                      liveThoughtText={session.liveThoughtText}
+                      runningCount={session.runningCount}
+                      pendingApprovalCount={session.pendingApprovalCount}
+                      pendingAction={session.pendingAction}
+                      pendingFileDiff={session.pendingFileDiff}
+                      voiceState={session.voiceState}
+                      onApproveAction={() => void session.approvePendingAction()}
+                      onDenyAction={session.denyPendingAction}
+                      onApproveFileDiff={() => void session.approvePendingFileDiff()}
+                      onRejectFileDiff={session.rejectPendingFileDiff}
+                      onEmergencyHalt={() =>
+                        session.emergencyHalt("Halted manually from Activity viewer.")
+                      }
+                      onClearFeed={session.clearActivityFeed}
+                    />
+                  )}
+
+                  {prefsSection === "god" && (
+                    <GodModePanel
+                      settings={settings}
+                      isElectron={isElectron}
+                      isElevated={isElevated}
+                      actionLog={session.godActionLog}
+                      onUpdateSettings={updateSettings}
+                      onRunGodTool={session.runDirectGodTool}
+                      onClearLog={session.clearGodActionLog}
+                      onEmergencyHalt={() =>
+                        session.emergencyHalt("God Mode halted manually from Command Deck.")
+                      }
+                      onRelaunchAsAdmin={() => {
+                        void window.skydiveDesktop?.relaunchAsAdmin();
+                      }}
+                      onPreviewCursor={() => {
+                        setPrefsOpen(false);
+                        setDemoCursorCount((c) => c + 1);
+                      }}
+                    />
+                  )}
+
+                  {prefsSection === "office" && (
+                    <OfficeAndFilesPanel
+                      onSendToChat={(prompt) => {
+                        setPrefsOpen(false);
+                        void session.sendAskQuery(prompt, { includeScreen: false });
+                      }}
+                      onNotify={(title, body) => void showDesktopNotification(title, body)}
+                    />
+                  )}
+
+                  {prefsSection === "google" && (
+                    <GoogleWorkspacePanel
+                      isCheckingAuth={isCheckingAuth}
+                      needsAuth={needsAuth}
+                      user={wsUser}
+                      isLoggingIn={isLoggingIn}
+                      authNotice={authNotice}
+                      onSignIn={(hint) => void handleWorkspaceSignIn(hint)}
+                      onSignOut={handleWorkspaceSignOut}
+                      onSendBriefingToChat={(text) => {
+                        setPrefsOpen(false);
+                        void session.sendAskQuery(
+                          `Summarize this live Google Workspace briefing concisely:\n${text}`,
+                          { includeScreen: false }
+                        );
+                      }}
+                      onNotify={(title, body) => void showDesktopNotification(title, body)}
+                    />
+                  )}
+
+                  {prefsSection === "hub" && (
+                    <div className="max-w-5xl mx-auto w-full px-6 py-6">
+                      <div className="mb-5 space-y-1">
+                        <h2 className="text-lg font-semibold tracking-tight text-slate-100">
+                          Automation &amp; Memory Hub
+                        </h2>
+                        <p className="text-xs text-slate-400">
+                          Manage persistent memory, chained voice macros, app-specific modes, permission rules, and clipboard history.
+                        </p>
+                      </div>
+                      <AutomationHubPanel
+                        memories={memories}
+                        onAddMemory={(entry) =>
+                          persistMemories((prev) => [
+                            { ...entry, id: `mem-${Date.now()}`, updatedAt: new Date().toISOString() },
+                            ...prev,
+                          ])
+                        }
+                        onDeleteMemory={(id) =>
+                          persistMemories((prev) => prev.filter((m) => m.id !== id))
+                        }
+                        voiceMacros={voiceMacros}
+                        onAddVoiceMacro={(macro) => {
+                          setVoiceMacros((prev) => {
+                            const next = [
+                              { ...macro, id: `vm-${Date.now()}`, createdAt: new Date().toISOString() },
+                              ...prev,
+                            ];
+                            try {
+                              localStorage.setItem(STORAGE_VOICE_MACROS_KEY, JSON.stringify(next));
+                            } catch {
+                              // Ignore
+                            }
+                            return next;
+                          });
+                        }}
+                        onDeleteVoiceMacro={(id) => {
+                          setVoiceMacros((prev) => {
+                            const next = prev.filter((m) => m.id !== id);
+                            try {
+                              localStorage.setItem(STORAGE_VOICE_MACROS_KEY, JSON.stringify(next));
+                            } catch {
+                              // Ignore
+                            }
+                            return next;
+                          });
+                        }}
+                        onRunVoiceMacro={(macro) => {
+                          setPrefsOpen(false);
+                          void runVoiceMacro(macro);
+                        }}
+                        appContextRules={appContextRules}
+                        onAddAppContextRule={(rule) => {
+                          setAppContextRules((prev) => {
+                            const next = [{ ...rule, id: `ctx-${Date.now()}` }, ...prev];
+                            try {
+                              localStorage.setItem(STORAGE_APP_CONTEXT_KEY, JSON.stringify(next));
+                            } catch {
+                              // Ignore
+                            }
+                            return next;
+                          });
+                        }}
+                        onToggleAppContextRule={(id) => {
+                          setAppContextRules((prev) => {
+                            const next = prev.map((r) =>
+                              r.id === id ? { ...r, enabled: !r.enabled } : r
+                            );
+                            try {
+                              localStorage.setItem(STORAGE_APP_CONTEXT_KEY, JSON.stringify(next));
+                            } catch {
+                              // Ignore
+                            }
+                            return next;
+                          });
+                        }}
+                        onDeleteAppContextRule={(id) => {
+                          setAppContextRules((prev) => {
+                            const next = prev.filter((r) => r.id !== id);
+                            try {
+                              localStorage.setItem(STORAGE_APP_CONTEXT_KEY, JSON.stringify(next));
+                            } catch {
+                              // Ignore
+                            }
+                            return next;
+                          });
+                        }}
+                        activeForegroundApp={activeForegroundApp}
+                        permissionRules={permissionRules}
+                        onAddPermissionRule={(rule) =>
+                          setPermissionRules((prev) => [{ ...rule, id: `perm-${Date.now()}` }, ...prev])
+                        }
+                        onTogglePermissionRule={(id) =>
+                          setPermissionRules((prev) =>
+                            prev.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r))
+                          )
+                        }
+                        onDeletePermissionRule={(id) =>
+                          setPermissionRules((prev) => prev.filter((r) => r.id !== id))
+                        }
+                        clipboardHistory={clipboardHistory}
+                        onCopyClipboardItem={(text) => void handleCopyClipboardItem(text)}
+                        onClearClipboardHistory={() => {
+                          setClipboardHistory([]);
+                          void window.skydiveDesktop?.clearClipboardHistory?.();
+                          try {
+                            localStorage.setItem(STORAGE_CLIPBOARD_KEY, "[]");
+                          } catch {
+                            // Ignore
+                          }
+                        }}
+                        onRefreshClipboardHistory={() => void refreshClipboardHistory()}
+                        requestedSubTab={hubSubTabRequest.tab}
+                        requestNonce={hubSubTabRequest.nonce}
+                      />
+                    </div>
+                  )}
+
+                  {prefsSection === "routines" && (
+                    <RoutinesPanel
+                      routines={routines}
+                      desktopNotifications={settings.desktopNotifications}
+                      onToggleNotifications={() =>
+                        updateSettings((prev) => ({ desktopNotifications: !prev.desktopNotifications }))
+                      }
+                      onAddRoutine={(r) =>
+                        persistRoutines((prev) => [{ ...r, id: `rt-${Date.now()}` }, ...prev])
+                      }
+                      onToggleRoutine={(id) =>
+                        persistRoutines((prev) =>
+                          prev.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r))
+                        )
+                      }
+                      onDeleteRoutine={(id) =>
+                        persistRoutines((prev) => prev.filter((r) => r.id !== id))
+                      }
+                      onRunRoutineNow={(r) => {
+                        setPrefsOpen(false);
+                        void handleRunRoutine(r);
+                      }}
+                      onTestNotification={() =>
+                        void showDesktopNotification(
+                          "Skydive Notification Test",
+                          "Desktop routine alerts and briefings are working."
+                        )
+                      }
+                    />
+                  )}
+
+                  {prefsSection === "shortcuts" && (
+                    <ShortcutsPanel
+                      shortcuts={shortcuts}
+                      isElectron={isElectron}
+                      onUpdateShortcut={handleUpdateShortcut}
+                      onResetDefaults={handleResetShortcuts}
+                      lastTriggeredId={lastTriggeredId}
+                    />
+                  )}
+
+                  {prefsSection === "windows" && (
+                    <WindowsBuildPanel
+                      isElectron={isElectron}
+                      isElevated={isElevated}
+                      hasApiKey={hasApiKey}
+                      runtimeLabel={runtimeLabel}
+                      pipSupported={pipSupported}
+                      pipActive={Boolean(pipWindow && !pipWindow.closed)}
+                      captureMode={settings.captureMode}
+                      onChangeCaptureMode={(mode) => updateSettings({ captureMode: mode })}
+                      onLaunchPip={() => {
+                        setPrefsOpen(false);
+                        void launchPipOverlay();
+                      }}
+                      onRelaunchAsAdmin={() => {
+                        void window.skydiveDesktop?.relaunchAsAdmin();
+                      }}
+                      onSelectElectronSource={(sourceId, displayId) => {
+                        setPrefsOpen(false);
+                        void session.startScreenShare(sourceId, displayId);
+                      }}
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
           </div>
         )}
 
-        {activeTab === "office" && (
-          <OfficeAndFilesPanel
-            onSendToChat={(prompt) => {
-              setActiveTab("workspace");
-              void session.sendAskQuery(prompt, { includeScreen: false });
-            }}
-            onNotify={(title, body) => void showDesktopNotification(title, body)}
-          />
-        )}
-
-        {activeTab === "google" && (
-          <GoogleWorkspacePanel
-            isCheckingAuth={isCheckingAuth}
-            needsAuth={needsAuth}
-            user={wsUser}
-            isLoggingIn={isLoggingIn}
-            authNotice={authNotice}
-            onSignIn={(hint) => void handleWorkspaceSignIn(hint)}
-            onSignOut={handleWorkspaceSignOut}
-            onSendBriefingToChat={(text) => {
-              setActiveTab("workspace");
+        <QuickCommandPalette
+          open={paletteOpen}
+          onClose={() => setPaletteOpen(false)}
+          activeForegroundApp={activeForegroundApp}
+          voiceMacros={voiceMacros}
+          clipboardHistory={clipboardHistory}
+          onRunPrompt={(prompt) => {
+            setPrefsOpen(false);
+            void session.sendAskQuery(prompt, { includeScreen: session.isScreenSharing });
+          }}
+          onRunOffline={async (cmdText) => {
+            setPrefsOpen(false);
+            await session.sendAskQuery(cmdText, { includeScreen: false });
+          }}
+          onRunPlaybookAction={handleRunPlaybookAction}
+          onOpenTool={handleOpenTool}
+          onRunVoiceMacro={(macro) => {
+            setPrefsOpen(false);
+            void runVoiceMacro(macro);
+          }}
+          onToggleVoice={handleToggleVoice}
+          onCopyClipboardItem={(text) => void handleCopyClipboardItem(text)}
+          onOcrActiveWindow={async () => {
+            setPrefsOpen(false);
+            if (!window.skydiveDesktop?.ocrActiveWindow) {
+              void showDesktopNotification(
+                "OCR Unavailable",
+                "Active window OCR requires the Windows desktop app."
+              );
+              return;
+            }
+            const res = await window.skydiveDesktop.ocrActiveWindow();
+            if (res.ok && res.text) {
               void session.sendAskQuery(
-                `Summarize this live Google Workspace briefing concisely:\n${text}`,
+                `Summarize this text extracted from "${res.windowTitle || "active window"}":\n${res.text.slice(0, 2500)}`,
                 { includeScreen: false }
               );
-            }}
-            onNotify={(title, body) => void showDesktopNotification(title, body)}
-          />
-        )}
-
-        {activeTab === "hub" && (
-          <div className="max-w-5xl mx-auto w-full px-6 py-8">
-            <div className="mb-6 space-y-1">
-              <h1 className="text-2xl font-semibold tracking-tight text-slate-100">
-                Automation &amp; Memory Hub
-              </h1>
-              <p className="text-sm text-slate-400">
-                Manage persistent memory, chained voice macros, app-specific modes, permission rules, and clipboard history.
-              </p>
-            </div>
-            <AutomationHubPanel
-              memories={memories}
-              onAddMemory={(entry) =>
-                persistMemories([
-                  { ...entry, id: `mem-${Date.now()}`, updatedAt: new Date().toISOString() },
-                  ...memories,
-                ])
-              }
-              onDeleteMemory={(id) => persistMemories(memories.filter((m) => m.id !== id))}
-              voiceMacros={voiceMacros}
-              onAddVoiceMacro={(macro) => {
-                const next = [
-                  { ...macro, id: `vm-${Date.now()}`, createdAt: new Date().toISOString() },
-                  ...voiceMacros,
-                ];
-                setVoiceMacros(next);
-                try {
-                  localStorage.setItem(STORAGE_VOICE_MACROS_KEY, JSON.stringify(next));
-                } catch {
-                  // Ignore
-                }
-              }}
-              onDeleteVoiceMacro={(id) => {
-                const next = voiceMacros.filter((m) => m.id !== id);
-                setVoiceMacros(next);
-                try {
-                  localStorage.setItem(STORAGE_VOICE_MACROS_KEY, JSON.stringify(next));
-                } catch {
-                  // Ignore
-                }
-              }}
-              onRunVoiceMacro={(macro) => {
-                setActiveTab("workspace");
-                void runVoiceMacro(macro);
-              }}
-              appContextRules={appContextRules}
-              onAddAppContextRule={(rule) => {
-                const next = [{ ...rule, id: `ctx-${Date.now()}` }, ...appContextRules];
-                setAppContextRules(next);
-                try {
-                  localStorage.setItem(STORAGE_APP_CONTEXT_KEY, JSON.stringify(next));
-                } catch {
-                  // Ignore
-                }
-              }}
-              onToggleAppContextRule={(id) => {
-                const next = appContextRules.map((r) =>
-                  r.id === id ? { ...r, enabled: !r.enabled } : r
-                );
-                setAppContextRules(next);
-                try {
-                  localStorage.setItem(STORAGE_APP_CONTEXT_KEY, JSON.stringify(next));
-                } catch {
-                  // Ignore
-                }
-              }}
-              onDeleteAppContextRule={(id) => {
-                const next = appContextRules.filter((r) => r.id !== id);
-                setAppContextRules(next);
-                try {
-                  localStorage.setItem(STORAGE_APP_CONTEXT_KEY, JSON.stringify(next));
-                } catch {
-                  // Ignore
-                }
-              }}
-              activeForegroundApp={activeForegroundApp}
-              permissionRules={permissionRules}
-              onAddPermissionRule={(rule) =>
-                setPermissionRules([{ ...rule, id: `perm-${Date.now()}` }, ...permissionRules])
-              }
-              onTogglePermissionRule={(id) =>
-                setPermissionRules(
-                  permissionRules.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r))
-                )
-              }
-              onDeletePermissionRule={(id) =>
-                setPermissionRules(permissionRules.filter((r) => r.id !== id))
-              }
-              clipboardHistory={clipboardHistory}
-              onCopyClipboardItem={(text) => void handleCopyClipboardItem(text)}
-              onClearClipboardHistory={() => {
-                setClipboardHistory([]);
-                void window.skydiveDesktop?.clearClipboardHistory?.();
-                try {
-                  localStorage.setItem(STORAGE_CLIPBOARD_KEY, "[]");
-                } catch {
-                  // Ignore
-                }
-              }}
-              onRefreshClipboardHistory={() => void refreshClipboardHistory()}
-            />
-          </div>
-        )}
-
-        {activeTab === "routines" && (
-          <RoutinesPanel
-            routines={routines}
-            desktopNotifications={settings.desktopNotifications}
-            onToggleNotifications={() =>
-              updateSettings({ desktopNotifications: !settings.desktopNotifications })
+            } else {
+              void showDesktopNotification("Active Window OCR", res.message || "No text found.");
             }
-            onAddRoutine={(r) =>
-              persistRoutines([{ ...r, id: `rt-${Date.now()}` }, ...routines])
-            }
-            onToggleRoutine={(id) =>
-              persistRoutines(
-                routines.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r))
-              )
-            }
-            onDeleteRoutine={(id) =>
-              persistRoutines(routines.filter((r) => r.id !== id))
-            }
-            onRunRoutineNow={(r) => void handleRunRoutine(r)}
-            onTestNotification={() =>
-              void showDesktopNotification(
-                "Skydive Notification Test",
-                "Desktop routine alerts and briefings are working."
-              )
-            }
-          />
-        )}
+          }}
+        />
 
-        {activeTab === "god" && (
-          <GodModePanel
-            settings={settings}
-            isElectron={isElectron}
-            isElevated={isElevated}
-            actionLog={session.godActionLog}
-            onUpdateSettings={updateSettings}
-            onRunGodTool={session.runDirectGodTool}
-            onClearLog={session.clearGodActionLog}
-            onEmergencyHalt={() =>
-              session.emergencyHalt("God Mode halted manually from Command Deck.")
-            }
-            onRelaunchAsAdmin={() => {
-              void window.skydiveDesktop?.relaunchAsAdmin();
-            }}
-            onPreviewCursor={() => setDemoCursorCount((c) => c + 1)}
-          />
-        )}
+        <DiffPreviewModal
+          diff={session.pendingFileDiff}
+          onApprove={() => void session.approvePendingFileDiff()}
+          onReject={session.rejectPendingFileDiff}
+        />
 
-        {activeTab === "shortcuts" && (
-          <ShortcutsPanel
-            shortcuts={shortcuts}
-            isElectron={isElectron}
-            onUpdateShortcut={handleUpdateShortcut}
-            onResetDefaults={handleResetShortcuts}
-            lastTriggeredId={lastTriggeredId}
-          />
-        )}
-
-        {activeTab === "transparency" && (
-          <TransparencyPanel
-            settings={settings}
-            isElectron={isElectron}
-            openAtLogin={openAtLogin}
-            onToggleOpenAtLogin={() => void handleToggleOpenAtLogin()}
-            onUpdateSettings={updateSettings}
-            onSelectProfile={handleSelectProfile}
-          />
-        )}
-
-        {activeTab === "windows" && (
-          <WindowsBuildPanel
-            isElectron={isElectron}
-            isElevated={isElevated}
-            hasApiKey={hasApiKey}
-            runtimeLabel={runtimeLabel}
-            pipSupported={pipSupported}
-            pipActive={Boolean(pipWindow && !pipWindow.closed)}
-            captureMode={settings.captureMode}
-            onChangeCaptureMode={(mode) => updateSettings({ captureMode: mode })}
-            onLaunchPip={launchPipOverlay}
-            onRelaunchAsAdmin={() => {
-              void window.skydiveDesktop?.relaunchAsAdmin();
-            }}
-            onSelectElectronSource={(sourceId, displayId) => {
-              setActiveTab("workspace");
-              void session.startScreenShare(sourceId, displayId);
-            }}
-          />
-        )}
-      </main>
-
-      <QuickCommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        voiceMacros={voiceMacros}
-        clipboardHistory={clipboardHistory}
-        onRunPrompt={(prompt) => {
-          setActiveTab("workspace");
-          void session.sendAskQuery(prompt, { includeScreen: session.isScreenSharing });
-        }}
-        onRunOffline={async (cmdText) => {
-          setActiveTab("workspace");
-          await session.sendAskQuery(cmdText, { includeScreen: false });
-        }}
-        onRunVoiceMacro={(macro) => {
-          setActiveTab("workspace");
-          void runVoiceMacro(macro);
-        }}
-        onToggleVoice={handleToggleVoice}
-        onCopyClipboardItem={(text) => void handleCopyClipboardItem(text)}
-        onOcrActiveWindow={async () => {
-          setActiveTab("workspace");
-          if (!window.skydiveDesktop?.ocrActiveWindow) {
-            void showDesktopNotification(
-              "OCR Unavailable",
-              "Active window OCR requires the Windows desktop app."
-            );
-            return;
-          }
-          const res = await window.skydiveDesktop.ocrActiveWindow();
-          if (res.ok && res.text) {
-            void session.sendAskQuery(
-              `Summarize this text extracted from "${res.windowTitle || "active window"}":\n${res.text.slice(0, 2500)}`,
-              { includeScreen: false }
-            );
-          } else {
-            void showDesktopNotification("Active Window OCR", res.message || "No text found.");
-          }
-        }}
-      />
-
-      <DiffPreviewModal
-        diff={session.pendingFileDiff}
-        onApprove={() => void session.approvePendingFileDiff()}
-        onReject={session.rejectPendingFileDiff}
-      />
-
-      <AiCursorOverlay
-        enabled={settings.aiCursorEnabled !== false}
-        style={settings.aiCursorStyle || "orbital"}
-        accent={settings.aiCursorAccent || "cyan"}
-        demoTriggerCount={demoCursorCount}
-      />
+        <AiCursorOverlay
+          enabled={settings.aiCursorEnabled !== false}
+          style={settings.aiCursorStyle || "orbital"}
+          accent={settings.aiCursorAccent || "cyan"}
+          demoTriggerCount={demoCursorCount}
+        />
       </div>
     </div>
   );

@@ -309,9 +309,13 @@ async function executeFileEngineAction(payload, helpers) {
       } finally {
         fs.closeSync(fd);
       }
-      preview = buf.toString("utf8");
-      truncated = stat.size > cap;
-      validation = validateStructuredContent(ext, preview);
+      if (buf.includes(0)) {
+        preview = `Binary ${category} file (${Math.round(stat.size / 1024)} KB).`;
+      } else {
+        preview = buf.toString("utf8");
+        truncated = stat.size > cap;
+        validation = validateStructuredContent(ext, preview);
+      }
     } else {
       preview = `Binary ${category} file (${Math.round(stat.size / 1024)} KB).`;
     }
@@ -348,8 +352,10 @@ async function executeFileEngineAction(payload, helpers) {
     const ps = `
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $fp = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${pB64}'))
-$find = [System.Security.SecurityElement]::Escape([System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${fB64}')))
-$rep = [System.Security.SecurityElement]::Escape([System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${rB64}')))
+$findRaw = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${fB64}'))
+$repRaw = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${rB64}'))
+$find = $findRaw.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;')
+$rep = $repRaw.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;')
 $zip = [System.IO.Compression.ZipFile]::Open($fp, 'Update')
 $changed = $false
 try {
@@ -410,8 +416,21 @@ try { $zip.Entries | Select-Object -First 100 | ForEach-Object { $_.FullName } }
       const pB64 = Buffer.from(targetPath, "utf8").toString("base64");
       const dB64 = Buffer.from(destPath, "utf8").toString("base64");
       const ps = `
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 $fp = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${pB64}'))
 $dp = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${dB64}'))
+$fullDest = [System.IO.Path]::GetFullPath($dp).TrimEnd('\\') + '\\'
+$zip = [System.IO.Compression.ZipFile]::OpenRead($fp)
+try {
+  foreach ($e in $zip.Entries) {
+    $cand = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($fullDest, $e.FullName))
+    if (-not $cand.StartsWith($fullDest, [System.StringComparison]::OrdinalIgnoreCase)) {
+      throw "Unsafe archive entry blocked: $($e.FullName)"
+    }
+  }
+} finally {
+  $zip.Dispose()
+}
 Expand-Archive -LiteralPath $fp -DestinationPath $dp -Force
 Write-Output "OK"
 `;
@@ -449,6 +468,9 @@ Write-Output "OK"
     if (!fs.existsSync(targetPath)) return { ok: false, message: `File not found: ${targetPath}` };
     const toExtRaw = String(payload?.toFormat || "").trim().toLowerCase().replace(/^\./, "");
     if (!toExtRaw) return { ok: false, message: "Target format (e.g. pdf, docx, html, csv, json, mp3) is required." };
+    if (!/^[a-z0-9]{1,10}$/.test(toExtRaw)) {
+      return { ok: false, message: "Invalid target format. Use a plain alphanumeric extension such as pdf, docx, csv, or json." };
+    }
     const srcExt = path.extname(targetPath).toLowerCase();
     const outPath = payload?.destination
       ? resolvePath(String(payload.destination))
@@ -457,7 +479,12 @@ Write-Output "OK"
     if (blockedOut) return { ok: false, message: blockedOut };
 
     // Pure Node CSV <-> JSON converter (always available offline)
+    const MAX_CONVERT_BYTES = 25 * 1024 * 1024;
     if (srcExt === ".csv" && toExtRaw === "json") {
+      const sizeBytes = fs.statSync(targetPath).size;
+      if (sizeBytes > MAX_CONVERT_BYTES) {
+        return { ok: false, message: "CSV file exceeds the 25 MB in-memory conversion limit." };
+      }
       const raw = fs.readFileSync(targetPath, "utf8");
       const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
       const headers = parseCsvLine(lines[0] || "", ",").map((h) => h.trim());
@@ -473,18 +500,37 @@ Write-Output "OK"
       return { ok: true, message: `Converted ${rows.length} rows to ${outPath}` };
     }
     if (srcExt === ".json" && toExtRaw === "csv") {
-      const rows = JSON.parse(fs.readFileSync(targetPath, "utf8"));
+      const sizeBytes = fs.statSync(targetPath).size;
+      if (sizeBytes > MAX_CONVERT_BYTES) {
+        return { ok: false, message: "JSON file exceeds the 25 MB in-memory conversion limit." };
+      }
+      let rows;
+      try {
+        rows = JSON.parse(fs.readFileSync(targetPath, "utf8"));
+      } catch (err) {
+        return {
+          ok: false,
+          message: `Invalid JSON file: ${err instanceof Error ? err.message : "parse error"}`,
+        };
+      }
       if (!Array.isArray(rows) || rows.length === 0) {
         return { ok: false, message: "JSON must be a non-empty array of objects to convert to CSV." };
       }
-      const headers = Array.from(new Set(rows.flatMap((r) => Object.keys(r || {}))));
+      const headers = Array.from(
+        new Set(rows.flatMap((r) => (r && typeof r === "object" ? Object.keys(r) : [])))
+      );
+      if (headers.length === 0) {
+        return { ok: false, message: "JSON array items must be objects with at least one key." };
+      }
       const esc = (v) => {
         const s = String(v ?? "");
-        return /[,"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+        return /[,"\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
       };
       const csv = [
         headers.map(esc).join(","),
-        ...rows.map((r) => headers.map((h) => esc(r?.[h])).join(",")),
+        ...rows.map((r) =>
+          headers.map((h) => esc(r && typeof r === "object" ? r[h] : "")).join(",")
+        ),
       ].join("\n");
       fs.writeFileSync(outPath, csv, "utf8");
       return { ok: true, message: `Converted JSON to ${outPath}` };
@@ -499,14 +545,24 @@ Write-Output "OK"
     }
     if (tools.libreOffice && [".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".rtf"].includes(srcExt)) {
       const bin = process.platform === "win32" ? "soffice.exe" : "soffice";
+      const outDir = path.dirname(outPath);
       const res = await runCmd(
         bin,
-        ["--headless", "--convert-to", toExtRaw, "--outdir", path.dirname(outPath), targetPath],
+        ["--headless", "--convert-to", toExtRaw, "--outdir", outDir, targetPath],
         45000
       );
-      return res.ok
-        ? { ok: true, message: `Converted via LibreOffice to ${outPath}` }
-        : { ok: false, message: res.stderr || "LibreOffice conversion failed." };
+      if (!res.ok) {
+        return { ok: false, message: res.stderr || "LibreOffice conversion failed." };
+      }
+      const defaultLoOut = path.join(outDir, `${path.basename(targetPath, srcExt)}.${toExtRaw}`);
+      if (defaultLoOut.toLowerCase() !== outPath.toLowerCase() && fs.existsSync(defaultLoOut)) {
+        try {
+          fs.renameSync(defaultLoOut, outPath);
+        } catch {
+          return { ok: true, message: `Converted via LibreOffice to ${defaultLoOut}` };
+        }
+      }
+      return { ok: true, message: `Converted via LibreOffice to ${outPath}` };
     }
     if (tools.ffmpeg && [".mp3", ".wav", ".m4a", ".mp4", ".mov", ".mkv", ".webm", ".png", ".jpg", ".webp"].includes(srcExt)) {
       const res = await runCmd("ffmpeg", ["-y", "-i", targetPath, outPath], 60000);
@@ -548,18 +604,26 @@ Write-Output "OK"
       };
     }
     let moved = 0;
+    const skipped = [];
     for (const item of plan) {
-      fs.mkdirSync(path.dirname(item.to), { recursive: true });
-      if (!fs.existsSync(item.to)) {
-        fs.renameSync(item.from, item.to);
-        moved++;
+      try {
+        fs.mkdirSync(path.dirname(item.to), { recursive: true });
+        if (!fs.existsSync(item.to)) {
+          fs.renameSync(item.from, item.to);
+          moved++;
+        } else {
+          skipped.push(item.file);
+        }
+      } catch {
+        skipped.push(item.file);
       }
     }
+    const skipNote = skipped.length > 0 ? ` (${skipped.length} skipped/locked.)` : "";
     return {
       ok: true,
       dryRun: false,
       plan,
-      message: `Organized ${moved} file(s) into category subfolders inside ${targetPath}.`,
+      message: `Organized ${moved} file(s) into category subfolders inside ${targetPath}.${skipNote}`,
     };
   }
 

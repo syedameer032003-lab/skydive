@@ -180,13 +180,17 @@ async function wsFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
   return (await res.json()) as T;
 }
 
-function encodeBase64Url(input: string): string {
+function encodeBase64Utf8(input: string): string {
   const bytes = new TextEncoder().encode(input);
   let binary = "";
   for (let i = 0; i < bytes.length; i++) {
     binary += String.fromCharCode(bytes[i]);
   }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return btoa(binary);
+}
+
+function encodeBase64Url(input: string): string {
+  return encodeBase64Utf8(input).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 function decodeBase64UrlToUtf8(input: string): string {
@@ -227,7 +231,7 @@ function buildRawMimeMessage(opts: {
   const safeSubject = opts.subject.replace(/[\r\n]/g, " ").trim();
   const headers = [
     `To: ${safeTo}`,
-    `Subject: =?UTF-8?B?${encodeBase64Url(safeSubject).replace(/-/g, "+").replace(/_/g, "/")}?=`,
+    `Subject: =?UTF-8?B?${encodeBase64Utf8(safeSubject)}?=`,
     "MIME-Version: 1.0",
     "Content-Type: text/plain; charset=UTF-8",
     "Content-Transfer-Encoding: 8bit",
@@ -341,8 +345,9 @@ export async function listGmailMessages(
   query = "",
   maxResults = 12
 ): Promise<GmailMessageSummary[]> {
+  const limit = Math.max(1, Math.min(30, Number(maxResults) || 12));
   const q = new URLSearchParams({
-    maxResults: String(Math.max(1, Math.min(30, maxResults))),
+    maxResults: String(limit),
   });
   if (query.trim()) q.set("q", query.trim());
 
@@ -353,7 +358,7 @@ export async function listGmailMessages(
   if (refs.length === 0) return [];
 
   const details = await Promise.all(
-    refs.slice(0, maxResults).map(async (ref) => {
+    refs.slice(0, limit).map(async (ref) => {
       const msg = await wsFetch<{
         id: string;
         threadId: string;
@@ -431,7 +436,11 @@ export async function downloadGmailAttachment(
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = filename || "attachment";
+  const safeName =
+    String(filename || "attachment")
+      .replace(/[\\/:*?"<>|\r\n\0]/g, "_")
+      .trim() || "attachment";
+  a.download = safeName;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -635,9 +644,13 @@ export async function findFreeSlots(opts: {
 
   const minMs = Date.parse(opts.timeMinIso);
   const maxMs = Date.parse(opts.timeMaxIso);
-  const durMs = Math.max(15, opts.durationMinutes || 30) * 60 * 1000;
-  const startHr = opts.workdayStartHour ?? 9;
-  const endHr = opts.workdayEndHour ?? 18;
+  if (!Number.isFinite(minMs) || !Number.isFinite(maxMs) || maxMs <= minMs) {
+    return [];
+  }
+  const durationMinutes = Math.max(15, Number(opts.durationMinutes) || 30);
+  const durMs = durationMinutes * 60 * 1000;
+  const startHr = Math.max(0, Math.min(22, opts.workdayStartHour ?? 9));
+  const endHr = Math.max(startHr + 1, Math.min(24, opts.workdayEndHour ?? 18));
 
   const slots: FreeBusySlot[] = [];
   let cursor = Math.max(minMs, Date.now());
@@ -902,7 +915,7 @@ export async function listDriveFiles(
   query = "",
   pageSize = 15
 ): Promise<DriveFileItem[]> {
-  const escaped = query.trim().replace(/'/g, "\\'");
+  const escaped = query.trim().replace(/\\/g, "\\\\").replace(/'/g, "\\'");
   const q = new URLSearchParams({
     pageSize: String(Math.max(1, Math.min(30, pageSize))),
     fields: "files(id,name,mimeType,modifiedTime,webViewLink)",
@@ -1509,14 +1522,17 @@ export async function executeWorkspaceTool(
         });
         return { ok: true, message: `Uploaded "${f.name}" to Google Drive (${f.webViewLink || f.id}).` };
       }
-      const files = await listDriveFiles(String(args.query || ""), Number(args.maxResults || 12));
-      if (files.length === 0) return { ok: true, message: "No matching Google Drive files found." };
-      return {
-        ok: true,
-        message: files
-          .map((f) => `id=${f.id} | ${f.name} (${f.mimeType})${f.webViewLink ? ` - ${f.webViewLink}` : ""}`)
-          .join("\n"),
-      };
+      if (!op || op === "list" || op === "search") {
+        const files = await listDriveFiles(String(args.query || ""), Number(args.maxResults || 12));
+        if (files.length === 0) return { ok: true, message: "No matching Google Drive files found." };
+        return {
+          ok: true,
+          message: files
+            .map((f) => `id=${f.id} | ${f.name} (${f.mimeType})${f.webViewLink ? ` - ${f.webViewLink}` : ""}`)
+            .join("\n"),
+        };
+      }
+      return { ok: false, message: `Unsupported Drive operation: ${String(args.operation || "")}` };
     }
 
     if (toolName === "workspaceDocs") {

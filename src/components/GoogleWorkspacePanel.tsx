@@ -362,19 +362,19 @@ export function GoogleWorkspacePanel({
 
           <div className="grid grid-cols-2 gap-3 text-left text-xs text-slate-300">
             <div className="rounded-lg border border-white/10 bg-[#0B0F17] p-3 flex items-center gap-2.5">
-              <Mail className="w-4 h-4 text-sky-400 shrink-0" />
+              <Mail className="w-4 h-4 text-emerald-400 shrink-0" />
               <span>Gmail threads &amp; replies</span>
             </div>
             <div className="rounded-lg border border-white/10 bg-[#0B0F17] p-3 flex items-center gap-2.5">
-              <Calendar className="w-4 h-4 text-sky-400 shrink-0" />
+              <Calendar className="w-4 h-4 text-emerald-400 shrink-0" />
               <span>Free-slot &amp; recurring events</span>
             </div>
             <div className="rounded-lg border border-white/10 bg-[#0B0F17] p-3 flex items-center gap-2.5">
-              <Folder className="w-4 h-4 text-sky-400 shrink-0" />
+              <Folder className="w-4 h-4 text-emerald-400 shrink-0" />
               <span>Drive folders &amp; uploads</span>
             </div>
             <div className="rounded-lg border border-white/10 bg-[#0B0F17] p-3 flex items-center gap-2.5">
-              <FileText className="w-4 h-4 text-sky-400 shrink-0" />
+              <FileText className="w-4 h-4 text-emerald-400 shrink-0" />
               <span>Google Docs &amp; Sheets</span>
             </div>
           </div>
@@ -388,7 +388,7 @@ export function GoogleWorkspacePanel({
               <button
                 type="button"
                 onClick={() => setShowAddAccount((v) => !v)}
-                className="text-sky-400 hover:text-sky-300"
+                className="text-emerald-400 hover:text-emerald-300"
               >
                 {showAddAccount ? "Cancel" : "+ Add email"}
               </button>
@@ -400,7 +400,7 @@ export function GoogleWorkspacePanel({
                   type="button"
                   onClick={() => onSignIn(h.email)}
                   disabled={isLoggingIn}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#0B0F17] px-3 py-1.5 text-xs text-slate-200 hover:border-sky-400/50 hover:bg-sky-500/10"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#0B0F17] px-3 py-1.5 text-xs text-slate-200 hover:border-emerald-400/50 hover:bg-emerald-500/10"
                 >
                   <span>{h.email}</span>
                 </button>
@@ -417,7 +417,7 @@ export function GoogleWorkspacePanel({
                 />
                 <button
                   type="submit"
-                  className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
+                  className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
                 >
                   Save
                 </button>
@@ -471,7 +471,7 @@ export function GoogleWorkspacePanel({
                 <button
                   type="button"
                   onClick={() => onSignIn(h.email)}
-                  className="text-sky-300 hover:text-sky-200"
+                  className="text-emerald-300 hover:text-emerald-200"
                   title="Switch to this Google account"
                 >
                   {h.email === user?.email ? `● ${h.email}` : `Switch: ${h.email}`}
@@ -491,7 +491,7 @@ export function GoogleWorkspacePanel({
             <button
               type="button"
               onClick={() => setShowAddAccount((v) => !v)}
-              className="text-[11px] text-slate-400 hover:text-sky-300"
+              className="text-[11px] text-slate-400 hover:text-emerald-300"
             >
               + Account
             </button>
@@ -507,7 +507,7 @@ export function GoogleWorkspacePanel({
               />
               <button
                 type="submit"
-                className="rounded-lg bg-sky-500 px-2.5 py-1 text-xs font-semibold text-slate-950"
+                className="rounded-lg bg-emerald-500 px-2.5 py-1 text-xs font-semibold text-slate-950"
               >
                 Add
               </button>
@@ -519,7 +519,7 @@ export function GoogleWorkspacePanel({
             type="button"
             onClick={() => void handleDailyBriefing()}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-sky-500 text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-emerald-500 text-[#021409] hover:bg-emerald-400 disabled:opacity-50"
           >
             <Sparkles className="w-3.5 h-3.5" />
             Daily Briefing
@@ -565,7 +565,7 @@ export function GoogleWorkspacePanel({
               onClick={() => setSubTab(item.id)}
               className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium transition-colors ${
                 active
-                  ? "bg-sky-500 text-slate-950 font-semibold"
+                  ? "bg-emerald-500 text-[#021409] font-semibold"
                   : "bg-[#131924] border border-white/10 text-slate-300 hover:bg-white/10"
               }`}
             >
@@ -632,14 +632,14 @@ export function GoogleWorkspacePanel({
                   <div
                     key={m.id}
                     className={`py-3 px-2 -mx-2 rounded-lg flex items-start justify-between gap-3 cursor-pointer hover:bg-white/5 ${
-                      selectedMail?.id === m.id ? "bg-sky-500/10" : ""
+                      selectedMail?.id === m.id ? "bg-emerald-500/10" : ""
                     }`}
                     onClick={() => void handleOpenEmail(m.id)}
                   >
                     <div className="min-w-0 space-y-0.5">
                       <div className="flex items-center gap-2 text-xs">
                         {m.unread && (
-                          <span className="w-1.5 h-1.5 rounded-full bg-sky-400 shrink-0" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
                         )}
                         <span className="font-medium text-slate-100 truncate">{m.subject}</span>
                       </div>
@@ -718,7 +718,7 @@ export function GoogleWorkspacePanel({
                               setError(err instanceof Error ? err.message : "Download failed.")
                             )
                           }
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#0B0F17] px-2.5 py-1.5 text-[11px] text-sky-300 hover:border-sky-400/50"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#0B0F17] px-2.5 py-1.5 text-[11px] text-emerald-300 hover:border-emerald-400/50"
                         >
                           <Download className="w-3 h-3" />
                           <span>{att.filename}</span>
@@ -757,7 +757,7 @@ export function GoogleWorkspacePanel({
                       },
                     })
                   }
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-sky-500 text-slate-950 hover:bg-sky-400 disabled:opacity-40"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-500 text-[#021409] hover:bg-emerald-400 disabled:opacity-40"
                 >
                   <Reply className="w-3.5 h-3.5" />
                   Reply in Thread
@@ -806,7 +806,7 @@ export function GoogleWorkspacePanel({
                         },
                       })
                     }
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-sky-500 text-slate-950 hover:bg-sky-400 disabled:opacity-40"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-500 text-[#021409] hover:bg-emerald-400 disabled:opacity-40"
                   >
                     <Send className="w-3.5 h-3.5" />
                     Send Email
@@ -857,7 +857,7 @@ export function GoogleWorkspacePanel({
                   <button
                     type="button"
                     onClick={() => void handleFindFreeSlots()}
-                    className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-[11px] text-sky-300 hover:bg-white/15"
+                    className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-[11px] text-emerald-300 hover:bg-white/15"
                   >
                     <Clock className="w-3 h-3" /> Find Open Slots
                   </button>
@@ -865,8 +865,8 @@ export function GoogleWorkspacePanel({
               </div>
 
               {freeSlots.length > 0 && (
-                <div className="rounded-lg border border-sky-400/30 bg-sky-950/25 p-3 space-y-1.5">
-                  <div className="text-[11px] font-medium text-sky-200">
+                <div className="rounded-lg border border-emerald-400/30 bg-emerald-950/25 p-3 space-y-1.5">
+                  <div className="text-[11px] font-medium text-emerald-200">
                     Suggested open {freeDuration}-minute slots (click to pre-fill):
                   </div>
                   <div className="flex flex-wrap gap-1.5">
@@ -885,7 +885,7 @@ export function GoogleWorkspacePanel({
                           setEvStart(toLocal(slot.start));
                           setEvEnd(toLocal(slot.end));
                         }}
-                        className="rounded border border-sky-400/30 bg-[#0B0F17] px-2 py-1 text-[10px] font-mono text-sky-200 hover:bg-sky-500/20"
+                        className="rounded border border-emerald-400/30 bg-[#0B0F17] px-2 py-1 text-[10px] font-mono text-emerald-200 hover:bg-emerald-500/20"
                       >
                         {new Date(slot.start).toLocaleString([], {
                           weekday: "short",
@@ -910,7 +910,7 @@ export function GoogleWorkspacePanel({
                         <div className="text-xs font-medium text-slate-100 truncate">
                           {ev.summary}
                         </div>
-                        <div className="text-[11px] font-mono text-sky-400">
+                        <div className="text-[11px] font-mono text-emerald-400">
                           {new Date(ev.start).toLocaleString()}
                         </div>
                         {ev.location && (
@@ -921,7 +921,7 @@ export function GoogleWorkspacePanel({
                         <button
                           type="button"
                           onClick={() => startEditEvent(ev)}
-                          className="p-1.5 text-slate-500 hover:text-sky-300"
+                          className="p-1.5 text-slate-500 hover:text-emerald-300"
                           title="Reschedule / edit"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
@@ -1068,7 +1068,7 @@ export function GoogleWorkspacePanel({
                     },
                   });
                 }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-sky-500 text-slate-950 hover:bg-sky-400 disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-500 text-[#021409] hover:bg-emerald-400 disabled:opacity-40"
               >
                 <Plus className="w-3.5 h-3.5" />
                 {editingEventId ? "Update Event" : "Create Event"}
@@ -1112,7 +1112,7 @@ export function GoogleWorkspacePanel({
               <button
                 type="submit"
                 disabled={!newTaskTitle.trim()}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500 text-slate-950 disabled:opacity-40"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 text-[#021409] disabled:opacity-40"
               >
                 <Plus className="w-3.5 h-3.5" />
                 Add
@@ -1228,7 +1228,7 @@ export function GoogleWorkspacePanel({
                         href={f.webViewLink}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300 shrink-0"
+                        className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 shrink-0"
                       >
                         Open
                         <ExternalLink className="w-3 h-3" />
@@ -1243,7 +1243,7 @@ export function GoogleWorkspacePanel({
           <section className="rounded-xl border border-white/10 bg-[#131924] p-5 space-y-4">
             <div className="space-y-2">
               <h3 className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-                <FolderPlus className="w-3.5 h-3.5 text-sky-400" /> Create Folder
+                <FolderPlus className="w-3.5 h-3.5 text-emerald-400" /> Create Folder
               </h3>
               <div className="flex gap-2">
                 <input
@@ -1268,7 +1268,7 @@ export function GoogleWorkspacePanel({
                       },
                     })
                   }
-                  className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-40"
+                  className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-40"
                 >
                   Create
                 </button>
@@ -1326,7 +1326,7 @@ export function GoogleWorkspacePanel({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <section className="rounded-xl border border-white/10 bg-[#131924] p-5 space-y-3">
             <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
-              <FileText className="w-4 h-4 text-sky-400" /> Google Docs
+              <FileText className="w-4 h-4 text-emerald-400" /> Google Docs
             </h2>
             <input
               value={docTitle}
@@ -1358,7 +1358,7 @@ export function GoogleWorkspacePanel({
                   },
                 })
               }
-              className="rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-40"
+              className="rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-40"
             >
               Create Doc
             </button>
@@ -1537,7 +1537,7 @@ export function GoogleWorkspacePanel({
                       },
                     });
                   }}
-                  className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-40"
+                  className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-40"
                 >
                   Write Range
                 </button>
@@ -1624,7 +1624,7 @@ export function GoogleWorkspacePanel({
                   },
                 })
               }
-              className="rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-40"
+              className="rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-40"
             >
               Send via Outlook
             </button>
@@ -1661,7 +1661,7 @@ export function GoogleWorkspacePanel({
                 className={`px-4 py-2 rounded-lg text-xs font-semibold ${
                   confirmState.destructive
                     ? "bg-rose-500 text-white hover:bg-rose-400"
-                    : "bg-sky-500 text-slate-950 hover:bg-sky-400"
+                    : "bg-emerald-500 text-[#021409] hover:bg-emerald-400"
                 }`}
               >
                 {confirmBusy ? "Working..." : confirmState.confirmLabel}

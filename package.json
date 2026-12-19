@@ -13,7 +13,8 @@
     "clean": "rm -rf dist server.js electron/embedded-server.cjs release",
     "lint": "tsc --noEmit",
     "electron:dev": "concurrently \"npm run dev\" \"wait-on http://localhost:3000 && electron electron/main.cjs\"",
-    "electron:win": "npm run build && npm run build:server && electron-builder --win --config electron-builder.yml"
+    "electron:build-check": "npm run build && npm run build:server && node --check electron/main.cjs electron/preload.cjs electron/app-launcher.cjs electron/cursor-overlay.cjs electron/file-engine.cjs electron/office-engine.cjs electron/embedded-server.cjs",
+    "electron:win": "npm run electron:build-check && electron-builder --win dir --config electron-builder.yml && node -e \"const fs=require('fs'),p=require('path');if(fs.existsSync('release')){for(const e of fs.readdirSync('release')){if(e!=='win-unpacked')fs.rmSync(p.join('release',e),{recursive:true,force:true});}}\""
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

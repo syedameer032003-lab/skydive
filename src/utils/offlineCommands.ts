@@ -97,36 +97,58 @@ export function matchOfflineCommand(rawInput: string): OfflineCommandMatch | nul
     return snap("center", "Center Active Window");
   }
 
-  const launchMatch = input.match(/^(?:open|launch|start)\s+(notepad|calculator|calc|chrome|edge|explorer|cmd|powershell|vscode|code|outlook)$/);
+  const focusMatch = input.match(/^(?:switch to|focus|bring up|show)\s+([a-z0-9][a-z0-9 ._+&-]{1,48})$/i);
+  if (focusMatch) {
+    const appQuery = focusMatch[1].replace(/^(?:the|my)\s+/i, "").trim();
+    const isConversational =
+      !appQuery ||
+      /^(?:it|that|this|them|me|up|something|anything)$/i.test(appQuery) ||
+      /\b(?:and|then|with|for|to|from|about|into|where|that|which)\b/i.test(appQuery);
+    if (!isConversational) {
+      return {
+        label: `Focus ${appQuery}`,
+        run: async () => {
+          if (!bridge) {
+            return { ok: false, message: `Focusing ${appQuery} requires the Windows desktop app.` };
+          }
+          const res = await bridge.executeDesktopAction({
+            actionType: "focusWindow",
+            textOrKeys: appQuery,
+          });
+          return { ok: res.ok, message: res.message };
+        },
+      };
+    }
+  }
+
+  const launchMatch = input.match(/^(?:open|launch|start)\s+([a-z0-9][a-z0-9 ._+&-]{1,48})$/i);
   if (launchMatch) {
-    const appToken = launchMatch[1];
-    const targetMap: Record<string, string> = {
-      notepad: "notepad",
-      calculator: "calc",
-      calc: "calc",
-      chrome: "chrome",
-      edge: "msedge",
-      explorer: "explorer",
-      cmd: "cmd",
-      powershell: "powershell",
-      vscode: "code",
-      code: "code",
-      outlook: "outlook",
-    };
-    const exe = targetMap[appToken] || appToken;
-    return {
-      label: `Launch ${appToken}`,
-      run: async () => {
-        if (!bridge) {
-          return { ok: false, message: `Launching ${appToken} requires the Windows desktop app.` };
-        }
-        const res = await bridge.executeDesktopAction({
-          actionType: "launch",
-          textOrKeys: exe,
-        });
-        return { ok: res.ok, message: res.message };
-      },
-    };
+    const appQuery = launchMatch[1].replace(/^(?:the|my)\s+/i, "").trim();
+    const isConversational =
+      !appQuery ||
+      /^(?:it|that|this|them|me|up|something|anything|new tab|file|folder)$/i.test(appQuery) ||
+      /\b(?:and|then|with|for|to|from|about|into|where|that|which|file|folder|document|email|tab|website)\b/i.test(
+        appQuery
+      );
+    if (!isConversational) {
+      return {
+        label: `Open ${appQuery}`,
+        run: async () => {
+          if (!bridge) {
+            return { ok: false, message: `Launching ${appQuery} requires the Windows desktop app.` };
+          }
+          if (typeof bridge.launchApp === "function") {
+            const res = await bridge.launchApp({ target: appQuery, focusIfRunning: true });
+            return { ok: res.ok, message: res.message };
+          }
+          const res = await bridge.executeDesktopAction({
+            actionType: "launch",
+            textOrKeys: appQuery,
+          });
+          return { ok: res.ok, message: res.message };
+        },
+      };
+    }
   }
 
   return null;
@@ -144,7 +166,9 @@ export const OFFLINE_COMMAND_EXAMPLES = [
   "maximize",
   "open task manager",
   "open settings",
-  "open notepad",
-  "open calculator",
-  "open chrome",
+  "open spotify",
+  "open discord",
+  "open vscode",
+  "open word",
+  "switch to chrome",
 ];

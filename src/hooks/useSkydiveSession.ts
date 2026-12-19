@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
+  ActivityCategory,
+  ActivityPhase,
+  ActivityStatus,
   DesktopActionType,
+  ExecutionActivityItem,
   GodActionLogEntry,
   GodToolName,
   MemoryEntry,
@@ -8,6 +12,7 @@ import type {
   PendingDesktopAction,
   PendingFileDiff,
   ScreenAnnotation,
+  SearchSource,
   SkydivePacing,
   TaskPlan,
   TranscriptItem,
@@ -19,6 +24,7 @@ import {
   isMutatingWorkspaceCall,
   summarizeWorkspaceCall,
 } from "../services/googleWorkspace";
+import { isRiskyInputHotkey } from "../utils/appPlaybooks";
 import {
   base64Pcm16ToAudioBuffer,
   captureVideoFrameBase64,
@@ -27,6 +33,8 @@ import {
   type NormalizedCropRect,
 } from "../utils/audio";
 import { matchOfflineCommand } from "../utils/offlineCommands";
+import { cleanSpeechTranscript } from "../utils/speechCleanup";
+import { playSynthCue } from "../utils/synthSfx";
 
 const AUDIT_STORAGE_KEY = "skydive_audit_log_v1";
 
@@ -57,7 +65,8 @@ export interface AskQueryOptions {
 const PACING_INTERVAL_MS: Record<SkydivePacing, number> = {
   deliberate: 1800,
   balanced: 1000,
-  fastest: 500,
+  // Live API video frames should stay at <= 1 FPS
+  fastest: 1000,
 };
 
 const VALID_ACTION_TYPES = new Set<DesktopActionType>([
@@ -84,15 +93,23 @@ function buildEffectiveInstruction(
 ): string {
   const modeGuidance =
     settings.godAutonomy === "full_auto"
-      ? "Mode: GOD MODE ONLY (Full Windows Administrator Autonomy). You have unrestricted desktop, shell, process, file (auto-backed-up before write/delete), UI Automation (target buttons/fields by name), active window OCR (ocrActiveWindow), system control, persistent memory (memoryAction), local Outlook fallback (outlookAction), live Microsoft Office COM automation (officeContext, officeWord, officeExcel, officePowerPoint), universal local file engine (universalFile), and connected Google Workspace tools (workspaceGmail, workspaceCalendar, workspaceTasks, workspaceDrive, workspaceDocs, workspaceSheets). Read officeContext or inspect files before editing, verify Excel formulas after writes, and chain tools until finished. External Workspace/Outlook/Office/file mutations always require user confirmation via the overlay card."
-      : "Mode: GOD MODE ONLY (Confirm Destructive Actions). Execute safe desktop, shell, inspection, Office read/context, UI Automation findElements, window, and read actions directly. Mark destructive shell commands or high-stakes actions with destructive=true / highStakes=true so the user can approve them. Mutating Workspace/Outlook/Office/file actions always prompt for confirmation.";
+      ? "Mode: COMPLETE AUTONOMOUS ASSISTANT (Full Permissions). You have full desktop, shell, process, file (auto-backed-up), UI Automation, active window OCR, clipboard, system control, persistent memory, Office COM, Outlook, universal file engine, and Google Workspace tools. SELF-HEALING RULE: Always check stdout/stderr/exitCode after every action. If any step fails or hits an error, immediately diagnose the cause, switch to an alternative method (e.g. PowerShell ↔ CMD, different flags, fileSystemOp, uiAutomation, or installing/fixing what is missing), retry until the job succeeds, verify the final state, and show the exact output. Never paste/type code into Notepad or chatboxes unless explicitly requested."
+      : "Mode: AUTONOMOUS ASSISTANT (Confirm Destructive Actions). Execute safe desktop, shell, inspection, Office read/context, UI Automation findElements, window, and read actions directly. Always check outputs, diagnose any error, try alternative methods until resolved, and show the exact final output. Mark destructive shell commands or high-stakes actions with destructive=true / highStakes=true. Never paste/type code into Notepad or chatboxes unless explicitly requested.";
 
   const pacingGuidance =
     settings.pacing === "deliberate"
-      ? "Pacing: Deliberate — explain step by step carefully before moving on."
+      ? "Action Speed (Mouse/Typing): Deliberate — move and type cautiously, explain step by step."
       : settings.pacing === "fastest"
-      ? "Pacing: Fastest — keep spoken responses ultra-concise and act immediately."
-      : "Pacing: Balanced — concise, natural speed.";
+      ? "Action Speed (Mouse/Typing): Fastest — execute mouse/key actions immediately with minimal delay."
+      : "Action Speed (Mouse/Typing): Balanced — natural human speed.";
+
+  const modelSpeed = settings.modelSpeed || "balanced";
+  const modelSpeedGuidance =
+    modelSpeed === "turbo"
+      ? "Model Speed: Turbo — respond ultra-concisely, skip unnecessary narration, and start safe tool calls immediately while speaking."
+      : modelSpeed === "deep"
+      ? "Model Speed: Deep — think carefully before acting, double-check target coordinates/outputs, and verify each step thoroughly."
+      : "Model Speed: Balanced — balance fast execution with concise verification.";
 
   const activeRules = settings.customRules
     .filter((r) => r.enabled && r.text.trim().length > 0)
@@ -111,6 +128,7 @@ function buildEffectiveInstruction(
     settings.systemInstruction.trim(),
     modeGuidance,
     pacingGuidance,
+    modelSpeedGuidance,
     activeRules ? `Global User Rules:\n${activeRules}` : "",
     memoryBlock,
   ]
@@ -127,26 +145,61 @@ function nowTime(): string {
 }
 
 function normalizeAnnotationPayload(
-  raw: Record<string, unknown>
+  raw: Record<string, unknown>,
+  displayId?: string
 ): ScreenAnnotation {
   const shapeRaw = String(raw.shape || "box").toLowerCase();
   const shape: ScreenAnnotation["shape"] =
-    shapeRaw === "circle" || shapeRaw === "arrow" ? shapeRaw : "box";
+    shapeRaw === "circle" ||
+    shapeRaw === "arrow" ||
+    shapeRaw === "pin" ||
+    shapeRaw === "callout" ||
+    shapeRaw === "freehand"
+      ? shapeRaw
+      : "box";
   const colorRaw = String(raw.color || "sky").toLowerCase();
   const color: ScreenAnnotation["color"] =
     colorRaw === "amber" || colorRaw === "emerald" || colorRaw === "rose"
       ? colorRaw
       : "sky";
 
+  const rawPoints = Array.isArray(raw.points) ? raw.points : undefined;
+  const points = rawPoints
+    ? rawPoints
+        .map((pt) => {
+          const obj = pt as { x?: unknown; y?: unknown };
+          const px = Number(obj?.x);
+          const py = Number(obj?.y);
+          if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
+          return {
+            x: Math.max(0, Math.min(1000, px)),
+            y: Math.max(0, Math.min(1000, py)),
+          };
+        })
+        .filter((p): p is { x: number; y: number } => Boolean(p))
+        .slice(0, 120)
+    : undefined;
+
+  const rawX = Number(raw.x);
+  const rawY = Number(raw.y);
+  const rawW = Number(raw.width);
+  const rawH = Number(raw.height);
+
   return {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     shape,
-    x: Math.max(0, Math.min(960, Number(raw.x) || 100)),
-    y: Math.max(0, Math.min(960, Number(raw.y) || 100)),
-    width: Math.max(36, Math.min(900, Number(raw.width) || 140)),
-    height: Math.max(36, Math.min(900, Number(raw.height) || 90)),
+    x: Math.max(0, Math.min(980, Number.isFinite(rawX) ? rawX : 100)),
+    y: Math.max(0, Math.min(980, Number.isFinite(rawY) ? rawY : 100)),
+    width: Math.max(36, Math.min(900, Number.isFinite(rawW) ? rawW : 140)),
+    height: Math.max(36, Math.min(900, Number.isFinite(rawH) ? rawH : 90)),
     label: String(raw.label || "Here"),
     color,
+    stepNumber:
+      typeof raw.stepNumber === "number" && Number.isFinite(raw.stepNumber)
+        ? Math.max(1, Math.round(raw.stepNumber))
+        : undefined,
+    points: points && points.length >= 2 ? points : undefined,
+    displayId,
     createdAt: Date.now(),
   };
 }
@@ -168,6 +221,13 @@ interface UseSkydiveSessionResult {
   pendingFileDiff: PendingFileDiff | null;
   taskPlan: TaskPlan | null;
   godActionLog: GodActionLogEntry[];
+  activityFeed: ExecutionActivityItem[];
+  activityPhase: ActivityPhase;
+  liveThoughtText: string;
+  runningCount: number;
+  pendingApprovalCount: number;
+  audioBandsRef: React.RefObject<number[]>;
+  activeWindowInfo: { title: string; processName: string } | null;
   screenVideoRef: React.RefObject<HTMLVideoElement | null>;
   startVoiceSession: () => Promise<void>;
   stopVoiceSession: () => void;
@@ -192,10 +252,13 @@ interface UseSkydiveSessionResult {
     elements?: UiElementInfo[];
   }>;
   clearGodActionLog: () => void;
+  clearActivityFeed: () => void;
+  cancelActivityItem: (id: string) => void;
   emergencyHalt: (reason?: string, opts?: { keepMicActive?: boolean }) => void;
   toggleTaskPlanPause: () => void;
   toggleTaskStepStatus: (stepId: string) => void;
   clearTaskPlan: () => void;
+  steerActiveTask: (instruction: string) => void;
   addManualAnnotation: (annotation: Omit<ScreenAnnotation, "id" | "createdAt">) => void;
   removeAnnotation: (id: string) => void;
   clearAnnotations: () => void;
@@ -229,6 +292,18 @@ export function useSkydiveSession(
   const [pendingFileDiff, setPendingFileDiff] = useState<PendingFileDiff | null>(null);
   const [taskPlan, setTaskPlan] = useState<TaskPlan | null>(null);
   const [godActionLog, setGodActionLog] = useState<GodActionLogEntry[]>(loadInitialAuditLog);
+  const [activityFeed, setActivityFeed] = useState<ExecutionActivityItem[]>([]);
+  const [liveThoughtText, setLiveThoughtText] = useState<string>("");
+  const [isThinking, setIsThinking] = useState<boolean>(false);
+  const [isSpeaking, setIsSpeaking] = useState<boolean>(false);
+  const [queuedApprovalCount, setQueuedApprovalCount] = useState<number>(0);
+  const [activeInputOps, setActiveInputOps] = useState<number>(0);
+  const [activeWindowInfo, setActiveWindowInfo] = useState<{
+    title: string;
+    processName: string;
+  } | null>(null);
+  const activeWindowInfoRef = useRef<{ title: string; processName: string } | null>(null);
+  activeWindowInfoRef.current = activeWindowInfo;
   const manualVoiceStopRef = useRef<boolean>(false);
   const lastAutoStartAttemptRef = useRef<number>(0);
   const extensionsRef = useRef(extensions);
@@ -240,9 +315,15 @@ export function useSkydiveSession(
   const screenStreamRef = useRef<MediaStream | null>(null);
   const inputAudioCtxRef = useRef<AudioContext | null>(null);
   const outputAudioCtxRef = useRef<AudioContext | null>(null);
+  const inputAnalyserRef = useRef<AnalyserNode | null>(null);
+  const outputAnalyserRef = useRef<AnalyserNode | null>(null);
+  const outputGainNodeRef = useRef<GainNode | null>(null);
+  const audioBandsRef = useRef<number[]>(new Array(14).fill(0));
+  const fftTimerRef = useRef<number | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const micGainNodeRef = useRef<GainNode | null>(null);
   const systemAudioSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const systemAudioGainNodeRef = useRef<GainNode | null>(null);
   const nextStartTimeRef = useRef<number>(0);
   const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const frameTimerRef = useRef<number | null>(null);
@@ -252,6 +333,14 @@ export function useSkydiveSession(
   const screenAttemptIdRef = useRef<number>(0);
   const userTurnOpenRef = useRef<boolean>(false);
   const assistantTurnOpenRef = useRef<boolean>(false);
+  const haltedBannerTimerRef = useRef<number | null>(null);
+  const lastMicLevelRef = useRef<number>(0);
+  const micPermissionDeniedRef = useRef<boolean>(false);
+  const pendingActionRef = useRef<PendingDesktopAction | null>(null);
+  pendingActionRef.current = pendingAction;
+  const pendingActionQueueRef = useRef<PendingDesktopAction[]>([]);
+  const pendingFileDiffRef = useRef<PendingFileDiff | null>(null);
+  pendingFileDiffRef.current = pendingFileDiff;
 
   const isMicMutedRef = useRef(isMicMuted);
   isMicMutedRef.current = isMicMuted;
@@ -276,7 +365,8 @@ export function useSkydiveSession(
       text: string,
       appendToLast = false,
       hasScreenContext = false,
-      imagePreviewUrl?: string
+      imagePreviewUrl?: string,
+      sources?: SearchSource[]
     ) => {
       if (!text.trim()) return;
       setTranscripts((prev) => {
@@ -286,6 +376,7 @@ export function useSkydiveSession(
           updated[updated.length - 1] = {
             ...last,
             text: last.text + text,
+            ...(sources && sources.length > 0 ? { sources } : {}),
           };
           return updated;
         }
@@ -298,6 +389,7 @@ export function useSkydiveSession(
             timestamp: nowTime(),
             hasScreenContext,
             imagePreviewUrl,
+            ...(sources && sources.length > 0 ? { sources } : {}),
           },
         ];
       });
@@ -314,6 +406,7 @@ export function useSkydiveSession(
       }
     }
     activeSourcesRef.current.clear();
+    setIsSpeaking(false);
     if (outputAudioCtxRef.current) {
       nextStartTimeRef.current = outputAudioCtxRef.current.currentTime;
     }
@@ -347,6 +440,14 @@ export function useSkydiveSession(
       }
       systemAudioSourceRef.current = null;
     }
+    if (systemAudioGainNodeRef.current) {
+      try {
+        systemAudioGainNodeRef.current.disconnect();
+      } catch {
+        // Ignore
+      }
+      systemAudioGainNodeRef.current = null;
+    }
     if (processorRef.current) {
       try {
         processorRef.current.disconnect();
@@ -364,20 +465,47 @@ export function useSkydiveSession(
       inputAudioCtxRef.current = null;
     }
     stopPlaybackQueue();
+    if (fftTimerRef.current !== null) {
+      window.clearInterval(fftTimerRef.current);
+      fftTimerRef.current = null;
+    }
+    inputAnalyserRef.current = null;
+    outputAnalyserRef.current = null;
+    if (outputGainNodeRef.current) {
+      try {
+        outputGainNodeRef.current.disconnect();
+      } catch {
+        // Ignore
+      }
+      outputGainNodeRef.current = null;
+    }
+    audioBandsRef.current.fill(0);
     if (outputAudioCtxRef.current) {
       outputAudioCtxRef.current.close().catch(() => {});
       outputAudioCtxRef.current = null;
     }
+    lastMicLevelRef.current = 0;
     setMicLevel(0);
     setIsMicMuted(settingsRef.current.pushToTalk);
+    pendingActionQueueRef.current = [];
+    pendingActionRef.current = null;
+    pendingFileDiffRef.current = null;
     setPendingAction(null);
     setPendingFileDiff(null);
+    setQueuedApprovalCount(0);
+    setActiveInputOps(0);
+    setIsThinking(false);
+    setLiveThoughtText("");
   }, [stopPlaybackQueue]);
 
   const stopVoiceSession = useCallback(() => {
     manualVoiceStopRef.current = true;
+    const wasActive = voiceStateRef.current === "live";
     cleanupMediaAndSocket();
     setVoiceState("idle");
+    if (wasActive) {
+      playSynthCue("voiceDisconnect", settingsRef.current.soundEffectsEnabled);
+    }
   }, [cleanupMediaAndSocket]);
 
   // Sync mid-session instruction, autonomy, pacing, and custom rules
@@ -408,19 +536,14 @@ export function useSkydiveSession(
     }
   }, [settings.pushToTalk]);
 
-  // Enable/disable Electron physical cursor takeover monitor
+  // Enable/disable Electron physical cursor takeover monitor ONLY when Skydive
+  // is actively executing desktop input (never during idle voice chat — moving
+  // the user's mouse freely while talking must not trigger takeover/releaseAll).
   useEffect(() => {
     if (!window.skydiveDesktop) return;
-    const shouldMonitor =
-      settings.autoTakeoverOnInput &&
-      (voiceState === "live" || Boolean(pendingAction) || Boolean(taskPlan && !taskPlan.paused));
+    const shouldMonitor = settings.autoTakeoverOnInput && activeInputOps > 0;
     window.skydiveDesktop.setTakeoverMonitor(shouldMonitor).catch(() => {});
-  }, [
-    pendingAction,
-    settings.autoTakeoverOnInput,
-    taskPlan,
-    voiceState,
-  ]);
+  }, [activeInputOps, settings.autoTakeoverOnInput]);
 
   useEffect(() => {
     if (micGainNodeRef.current) {
@@ -465,169 +588,388 @@ export function useSkydiveSession(
     []
   );
 
+  const classifyActivityCategory = useCallback((tool: string): ActivityCategory => {
+    if (tool === "runShell") return "shell";
+    if (tool === "manageProcess") return "process";
+    if (tool === "fileSystemOp" || tool === "universalFile") return "file";
+    if (tool === "clipboardAction") return "clipboard";
+    if (tool === "uiAutomation" || tool === "ocrActiveWindow") return "ui";
+    if (tool.startsWith("office")) return "office";
+    if (tool === "webSearch") return "search";
+    if (tool.startsWith("workspace") || tool === "outlookAction" || tool === "memoryAction") {
+      return "workspace";
+    }
+    return "desktop";
+  }, []);
+
+  const formatCommandOrArgs = useCallback((tool: string, args?: Record<string, unknown>, textOrKeys?: string): string => {
+    if (!args) return textOrKeys || tool;
+    if (tool === "runShell") {
+      const shellPrefix = args.shell ? `[${String(args.shell)}] ` : "";
+      return `${shellPrefix}${String(args.command || "")}`.trim();
+    }
+    if (tool === "clipboardAction") {
+      const op = String(args.operation || "read");
+      if (op === "write") {
+        const txt = String(args.text ?? "");
+        return `Write ${txt.length} chars to clipboard:\n${txt.slice(0, 600)}${txt.length > 600 ? "\n..." : ""}`;
+      }
+      return "Read current Windows clipboard text";
+    }
+    if (typeof args.command === "string" && args.command.trim()) {
+      return args.command;
+    }
+    if (typeof textOrKeys === "string" && textOrKeys.trim()) {
+      return textOrKeys;
+    }
+    try {
+      const serialized = JSON.stringify(args, null, 2);
+      return serialized.length > 900 ? `${serialized.slice(0, 900)}\n...` : serialized;
+    } catch {
+      return tool;
+    }
+  }, []);
+
+  const startActivityItem = useCallback(
+    (item: {
+      id?: string;
+      callId?: string;
+      tool: string;
+      status: ActivityStatus;
+      summary: string;
+      commandOrArgs: string;
+      target?: string;
+    }): string => {
+      const id = item.id || `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const entry: ExecutionActivityItem = {
+        id,
+        callId: item.callId,
+        tool: item.tool,
+        category: classifyActivityCategory(item.tool),
+        status: item.status,
+        summary: item.summary,
+        commandOrArgs: item.commandOrArgs,
+        target: item.target,
+        startedAt: Date.now(),
+        startedTime: nowTime(),
+      };
+      setActivityFeed((prev) => [entry, ...prev.slice(0, 149)]);
+      return id;
+    },
+    [classifyActivityCategory]
+  );
+
+  const updateActivityItem = useCallback(
+    (
+      match: { id?: string; callId?: string },
+      patch: Partial<ExecutionActivityItem>
+    ) => {
+      if (patch.status === "completed") {
+        playSynthCue("commandDone", settingsRef.current.soundEffectsEnabled);
+      } else if (patch.status === "failed") {
+        playSynthCue("error", settingsRef.current.soundEffectsEnabled);
+      }
+      setActivityFeed((prev) =>
+        prev.map((entry) => {
+          const isMatch =
+            (match.id && entry.id === match.id) ||
+            (match.callId && entry.callId === match.callId);
+          if (!isMatch) return entry;
+          const next = { ...entry, ...patch };
+          if (
+            (patch.status === "completed" ||
+              patch.status === "failed" ||
+              patch.status === "cancelled") &&
+            !next.endedAt
+          ) {
+            const endedAt = Date.now();
+            next.endedAt = endedAt;
+            next.durationMs = Math.max(0, endedAt - entry.startedAt);
+          }
+          return next;
+        })
+      );
+    },
+    []
+  );
+
+  const getActiveAppProfileMode = useCallback((): "trusted" | "confirm_all" | "readonly" | null => {
+    const info = activeWindowInfoRef.current;
+    const profiles = settingsRef.current.perAppProfiles;
+    if (!info || !profiles || profiles.length === 0) return null;
+    const haystack = `${info.processName || ""} ${info.title || ""}`.toLowerCase();
+    for (const p of profiles) {
+      if (!p.enabled) continue;
+      const needle = p.appMatch.trim().toLowerCase();
+      if (needle && haystack.includes(needle)) {
+        return p.mode;
+      }
+    }
+    return null;
+  }, []);
+
   const runDirectGodTool = useCallback(
     async (
       toolName: GodToolName,
       args: Record<string, unknown>,
-      summary?: string
+      summary?: string,
+      existingCallId?: string
     ): Promise<{
       ok: boolean;
       message: string;
       stdout?: string;
       stderr?: string;
+      exitCode?: number;
       elements?: UiElementInfo[];
     }> => {
       const label = summary || `${toolName}`;
+      let activityId: string | undefined;
+      if (existingCallId) {
+        updateActivityItem(
+          { callId: existingCallId },
+          { status: "running", startedAt: Date.now(), startedTime: nowTime() }
+        );
+      } else {
+        activityId = startActivityItem({
+          tool: toolName,
+          status: "running",
+          summary: label,
+          commandOrArgs: formatCommandOrArgs(toolName, args),
+          target: String(args.path || args.target || args.shell || "Windows OS"),
+        });
+      }
+      const match = existingCallId ? { callId: existingCallId } : { id: activityId };
+
       if (!window.skydiveDesktop?.executeGodAction) {
         const previewMsg =
           "Browser preview cannot run native Windows Admin calls directly — install Skydive Desktop (.exe) with Admin privileges to execute on your PC.";
         recordGodAction(toolName, label, false, previewMsg);
+        updateActivityItem(match, {
+          status: "failed",
+          output: previewMsg,
+          stderr: previewMsg,
+        });
         return { ok: false, message: previewMsg };
       }
       try {
         const res = await window.skydiveDesktop.executeGodAction({ toolName, args });
         recordGodAction(toolName, label, Boolean(res.ok), res.message);
+        updateActivityItem(match, {
+          status: res.ok ? "completed" : "failed",
+          output: res.message,
+          stdout: res.stdout,
+          stderr: res.stderr,
+          exitCode: (res as { exitCode?: number }).exitCode,
+        });
         return res;
       } catch (err: unknown) {
         const errMsg = err instanceof Error ? err.message : "God Mode execution failed.";
         recordGodAction(toolName, label, false, errMsg);
+        updateActivityItem(match, {
+          status: "failed",
+          output: errMsg,
+          stderr: errMsg,
+        });
         return { ok: false, message: errMsg };
       }
     },
-    [recordGodAction]
+    [formatCommandOrArgs, recordGodAction, startActivityItem, updateActivityItem]
   );
 
   const executeApprovedAction = useCallback(
     async (action: PendingDesktopAction) => {
+      if (action.actionType === "clipboardAction") {
+        const text = action.clipboardText ?? action.textOrKeys ?? "";
+        updateActivityItem(
+          { callId: action.callId },
+          { status: "running", startedAt: Date.now(), startedTime: nowTime() }
+        );
+        let ok = true;
+        let result = "";
+        try {
+          if (window.skydiveDesktop) {
+            await window.skydiveDesktop.writeClipboardText(text);
+          } else {
+            await navigator.clipboard.writeText(text);
+          }
+          result = `Copied ${text.length} characters to Windows clipboard.`;
+        } catch (err: unknown) {
+          ok = false;
+          result =
+            err instanceof Error ? `Clipboard error: ${err.message}` : "Clipboard access denied.";
+        }
+        recordGodAction("clipboardAction", action.summary, ok, result);
+        updateActivityItem(
+          { callId: action.callId },
+          { status: ok ? "completed" : "failed", output: result, stderr: ok ? undefined : result }
+        );
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          try {
+            wsRef.current.send(
+              JSON.stringify({
+                type: "toolResponse",
+                callId: action.callId,
+                name: "clipboardAction",
+                result,
+              })
+            );
+          } catch {
+            // Ignore closed socket
+          }
+        }
+        appendOrUpdateTranscript("system", result, false);
+        return;
+      }
+
       if (action.workspaceToolName) {
+        updateActivityItem(
+          { callId: action.callId },
+          { status: "running", startedAt: Date.now(), startedTime: nowTime() }
+        );
         let res: { ok: boolean; message: string };
         const wTool = action.workspaceToolName;
         const wArgs = action.workspaceArgs || {};
-        if (wTool === "outlookAction") {
-          if (!window.skydiveDesktop?.outlookAction) {
-            res = { ok: false, message: "Local Outlook requires the Skydive Windows desktop app." };
-          } else {
-            const out = await window.skydiveDesktop.outlookAction({
-              operation: String(wArgs.operation || "listInbox") as
-                | "listInbox"
-                | "listCalendar"
-                | "draftEmail"
-                | "sendEmail",
-              to: typeof wArgs.to === "string" ? wArgs.to : undefined,
-              subject: typeof wArgs.subject === "string" ? wArgs.subject : undefined,
-              body: typeof wArgs.body === "string" ? wArgs.body : undefined,
-              maxResults: Number(wArgs.maxResults || 10),
-            });
-            res = {
-              ok: out.ok,
-              message:
-                out.items && out.items.length > 0
-                  ? `${out.message}\n${out.items.map((i) => JSON.stringify(i)).join("\n")}`
-                  : out.message,
-            };
-          }
-        } else if (wTool === "ocrActiveWindow") {
-          if (!window.skydiveDesktop?.ocrActiveWindow) {
-            res = { ok: false, message: "Active window OCR requires the Windows desktop app." };
-          } else {
-            const ocr = await window.skydiveDesktop.ocrActiveWindow();
-            res = {
-              ok: ocr.ok,
-              message: ocr.ok
-                ? `[${ocr.engine || "OCR"}] ${ocr.windowTitle || ""}:\n${ocr.text.slice(0, 3500)}`
-                : ocr.message || "OCR returned no text.",
-            };
-          }
-        } else if (wTool === "memoryAction") {
-          res = extensionsRef.current.onMemoryTool
-            ? extensionsRef.current.onMemoryTool(wArgs)
-            : { ok: false, message: "Long-term memory handler not available." };
-        } else if (
-          wTool === "officeContext" ||
-          wTool === "officeWord" ||
-          wTool === "officeExcel" ||
-          wTool === "officePowerPoint"
-        ) {
-          if (!window.skydiveDesktop?.officeAction) {
-            res = {
-              ok: false,
-              message:
-                "Live Microsoft Office COM control requires the Skydive Windows desktop app.",
-            };
-          } else {
-            const target =
-              wTool === "officeContext"
-                ? "context"
-                : wTool === "officeWord"
-                ? "word"
-                : wTool === "officeExcel"
-                ? "excel"
-                : "powerpoint";
-            const op =
-              target === "context" ? "context" : String(wArgs.operation || "status");
-            const out = await window.skydiveDesktop.officeAction({
-              target,
-              op,
-              args: wArgs,
-            });
-            const extra = out.data ? `\n${JSON.stringify(out.data, null, 2).slice(0, 4000)}` : "";
-            res = {
-              ok: Boolean(out.ok),
-              message: `${out.message || (out.ok ? "Office command succeeded." : "Office command failed.")}${extra}`,
-            };
-          }
-        } else if (wTool === "universalFile") {
-          if (!window.skydiveDesktop?.fileEngineAction) {
-            res = {
-              ok: false,
-              message:
-                "Local file engine requires the Skydive Windows desktop app. You can still drag-and-drop files in the Office tab for browser inspection and CSV/JSON conversion.",
-            };
-          } else {
-            const out = await window.skydiveDesktop.fileEngineAction({
-              operation: String(wArgs.operation || "inspect") as
-                | "detectTools"
-                | "inspect"
-                | "docxFindReplace"
-                | "listArchive"
-                | "extractArchive"
-                | "createArchive"
-                | "convertFile"
-                | "organizeFolder",
-              path: typeof wArgs.path === "string" ? wArgs.path : undefined,
-              destination:
-                typeof wArgs.destination === "string" ? wArgs.destination : undefined,
-              toFormat: typeof wArgs.toFormat === "string" ? wArgs.toFormat : undefined,
-              find: typeof wArgs.find === "string" ? wArgs.find : undefined,
-              replace: typeof wArgs.replace === "string" ? wArgs.replace : undefined,
-              dryRun: typeof wArgs.dryRun === "boolean" ? wArgs.dryRun : true,
-            });
-            const details: string[] = [out.message || (out.ok ? "Done." : "Failed.")];
-            if (out.validation) details.push(`Validation: ${out.validation.summary}`);
-            if (out.tools) details.push(`Tools: ${JSON.stringify(out.tools)}`);
-            if (out.entries && out.entries.length > 0) {
-              details.push(
-                out.entries
-                  .slice(0, 40)
-                  .map((e) => (typeof e === "string" ? e : `${e.isDirectory ? "[DIR]" : "     "} ${e.name}`))
-                  .join("\n")
-              );
+        try {
+          if (wTool === "outlookAction") {
+            if (!window.skydiveDesktop?.outlookAction) {
+              res = { ok: false, message: "Local Outlook requires the Skydive Windows desktop app." };
+            } else {
+              const out = await window.skydiveDesktop.outlookAction({
+                operation: String(wArgs.operation || "listInbox") as
+                  | "listInbox"
+                  | "listCalendar"
+                  | "draftEmail"
+                  | "sendEmail",
+                to: typeof wArgs.to === "string" ? wArgs.to : undefined,
+                subject: typeof wArgs.subject === "string" ? wArgs.subject : undefined,
+                body: typeof wArgs.body === "string" ? wArgs.body : undefined,
+                maxResults: Number(wArgs.maxResults || 10),
+              });
+              res = {
+                ok: out.ok,
+                message:
+                  out.items && out.items.length > 0
+                    ? `${out.message}\n${out.items.map((i) => JSON.stringify(i)).join("\n")}`
+                    : out.message,
+              };
             }
-            if (out.plan && out.plan.length > 0) {
-              details.push(
-                out.plan
-                  .slice(0, 30)
-                  .map((p) => `${p.file} -> ${p.category}/`)
-                  .join("\n")
-              );
+          } else if (wTool === "ocrActiveWindow") {
+            if (!window.skydiveDesktop?.ocrActiveWindow) {
+              res = { ok: false, message: "Active window OCR requires the Windows desktop app." };
+            } else {
+              const ocr = await window.skydiveDesktop.ocrActiveWindow();
+              res = {
+                ok: ocr.ok,
+                message: ocr.ok
+                  ? `[${ocr.engine || "OCR"}] ${ocr.windowTitle || ""}:\n${ocr.text.slice(0, 3500)}`
+                  : ocr.message || "OCR returned no text.",
+              };
             }
-            if (out.preview) details.push(out.preview.slice(0, 3000));
-            res = { ok: Boolean(out.ok), message: details.join("\n") };
+          } else if (wTool === "memoryAction") {
+            res = extensionsRef.current.onMemoryTool
+              ? extensionsRef.current.onMemoryTool(wArgs)
+              : { ok: false, message: "Long-term memory handler not available." };
+          } else if (
+            wTool === "officeContext" ||
+            wTool === "officeWord" ||
+            wTool === "officeExcel" ||
+            wTool === "officePowerPoint"
+          ) {
+            if (!window.skydiveDesktop?.officeAction) {
+              res = {
+                ok: false,
+                message:
+                  "Live Microsoft Office COM control requires the Skydive Windows desktop app.",
+              };
+            } else {
+              const target =
+                wTool === "officeContext"
+                  ? "context"
+                  : wTool === "officeWord"
+                  ? "word"
+                  : wTool === "officeExcel"
+                  ? "excel"
+                  : "powerpoint";
+              const op =
+                target === "context" ? "context" : String(wArgs.operation || "status");
+              const out = await window.skydiveDesktop.officeAction({
+                target,
+                op,
+                args: wArgs,
+              });
+              const extra = out.data ? `\n${JSON.stringify(out.data, null, 2).slice(0, 4000)}` : "";
+              res = {
+                ok: Boolean(out.ok),
+                message: `${out.message || (out.ok ? "Office command succeeded." : "Office command failed.")}${extra}`,
+              };
+            }
+          } else if (wTool === "universalFile") {
+            if (!window.skydiveDesktop?.fileEngineAction) {
+              res = {
+                ok: false,
+                message:
+                  "Local file engine requires the Skydive Windows desktop app. You can still drag-and-drop files in the Office tab for browser inspection and CSV/JSON conversion.",
+              };
+            } else {
+              const out = await window.skydiveDesktop.fileEngineAction({
+                operation: String(wArgs.operation || "inspect") as
+                  | "detectTools"
+                  | "inspect"
+                  | "docxFindReplace"
+                  | "listArchive"
+                  | "extractArchive"
+                  | "createArchive"
+                  | "convertFile"
+                  | "organizeFolder",
+                path: typeof wArgs.path === "string" ? wArgs.path : undefined,
+                destination:
+                  typeof wArgs.destination === "string" ? wArgs.destination : undefined,
+                toFormat: typeof wArgs.toFormat === "string" ? wArgs.toFormat : undefined,
+                find: typeof wArgs.find === "string" ? wArgs.find : undefined,
+                replace: typeof wArgs.replace === "string" ? wArgs.replace : undefined,
+                dryRun: typeof wArgs.dryRun === "boolean" ? wArgs.dryRun : true,
+              });
+              const details: string[] = [out.message || (out.ok ? "Done." : "Failed.")];
+              if (out.validation) details.push(`Validation: ${out.validation.summary}`);
+              if (out.tools) details.push(`Tools: ${JSON.stringify(out.tools)}`);
+              if (out.entries && out.entries.length > 0) {
+                details.push(
+                  out.entries
+                    .slice(0, 40)
+                    .map((e) => (typeof e === "string" ? e : `${e.isDirectory ? "[DIR]" : "     "} ${e.name}`))
+                    .join("\n")
+                );
+              }
+              if (out.plan && out.plan.length > 0) {
+                details.push(
+                  out.plan
+                    .slice(0, 30)
+                    .map((p) => `${p.file} -> ${p.category}/`)
+                    .join("\n")
+                );
+              }
+              if (out.preview) details.push(out.preview.slice(0, 3000));
+              res = { ok: Boolean(out.ok), message: details.join("\n") };
+            }
+          } else {
+            res = await executeWorkspaceTool(wTool, wArgs);
           }
-        } else {
-          res = await executeWorkspaceTool(wTool, wArgs);
+        } catch (err: unknown) {
+          res = {
+            ok: false,
+            message: err instanceof Error ? err.message : `Tool ${wTool} failed unexpectedly.`,
+          };
         }
         recordGodAction(wTool, action.summary, res.ok, res.message);
+        updateActivityItem(
+          { callId: action.callId },
+          {
+            status: res.ok ? "completed" : "failed",
+            output: res.message,
+            stdout: res.ok ? res.message : undefined,
+            stderr: res.ok ? undefined : res.message,
+          }
+        );
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
           try {
             wsRef.current.send(
@@ -650,7 +992,8 @@ export function useSkydiveSession(
         const res = await runDirectGodTool(
           action.godToolName,
           action.godArgs || {},
-          action.summary
+          action.summary,
+          action.callId
         );
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
           try {
@@ -676,9 +1019,14 @@ export function useSkydiveSession(
         return;
       }
 
+      updateActivityItem(
+        { callId: action.callId },
+        { status: "running", startedAt: Date.now(), startedTime: nowTime() }
+      );
       let resultText = `Approved and executed ${action.actionType}: ${action.summary}`;
       let ok = true;
       if (window.skydiveDesktop) {
+        setActiveInputOps((n) => n + 1);
         try {
           const res = await window.skydiveDesktop.executeDesktopAction({
             actionType: action.actionType as DesktopActionType,
@@ -703,10 +1051,21 @@ export function useSkydiveSession(
             err instanceof Error
               ? `Desktop action failed: ${err.message}`
               : "Desktop action failed.";
+        } finally {
+          setActiveInputOps((n) => Math.max(0, n - 1));
         }
       }
 
       recordGodAction(action.actionType, action.summary, ok, resultText);
+      updateActivityItem(
+        { callId: action.callId },
+        {
+          status: ok ? "completed" : "failed",
+          output: resultText,
+          stdout: ok ? resultText : undefined,
+          stderr: ok ? undefined : resultText,
+        }
+      );
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         try {
           wsRef.current.send(
@@ -723,36 +1082,107 @@ export function useSkydiveSession(
       }
       appendOrUpdateTranscript("system", `Action confirmed: ${resultText}`, false);
     },
-    [appendOrUpdateTranscript, recordGodAction, runDirectGodTool]
+    [appendOrUpdateTranscript, recordGodAction, runDirectGodTool, updateActivityItem]
   );
+
+  const enqueuePendingAction = useCallback((next: PendingDesktopAction) => {
+    playSynthCue("approvalNeeded", settingsRef.current.soundEffectsEnabled);
+    if (!pendingActionRef.current) {
+      pendingActionRef.current = next;
+      setPendingAction(next);
+    } else {
+      pendingActionQueueRef.current.push(next);
+      setQueuedApprovalCount(pendingActionQueueRef.current.length);
+    }
+  }, []);
+
+  const shiftNextPendingAction = useCallback(() => {
+    const next = pendingActionQueueRef.current.shift() ?? null;
+    pendingActionRef.current = next;
+    setPendingAction(next);
+    setQueuedApprovalCount(pendingActionQueueRef.current.length);
+  }, []);
 
   const handleClipboardToolCall = useCallback(
     async (callId: string, args: Record<string, unknown>) => {
+      if (!settingsRef.current.controlPermissions?.allowClipboardSync) {
+        const blockedMsg = "Clipboard access is disabled in Computer Control Permissions.";
+        const blockedId = startActivityItem({
+          callId,
+          tool: "clipboardAction",
+          status: "cancelled",
+          summary: blockedMsg,
+          commandOrArgs: formatCommandOrArgs("clipboardAction", args),
+          target: "Windows Clipboard",
+        });
+        updateActivityItem({ id: blockedId }, { output: blockedMsg });
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          try {
+            wsRef.current.send(
+              JSON.stringify({ type: "toolResponse", callId, name: "clipboardAction", result: blockedMsg })
+            );
+          } catch {
+            // Ignore closed socket
+          }
+        }
+        return;
+      }
       const op = String(args.operation || "read").toLowerCase();
+      if (op === "write") {
+        // Never silently overwrite the user's clipboard with code/text in voice mode.
+        // Always require explicit user approval first.
+        const text = String(args.text ?? "");
+        const clipAction: PendingDesktopAction = {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          callId,
+          actionType: "clipboardAction",
+          summary: `Copy ${text.length} characters to Windows clipboard`,
+          targetDescription: "Windows Clipboard",
+          textOrKeys: text.length > 260 ? `${text.slice(0, 260)}...` : text,
+          clipboardText: text,
+          highStakes: false,
+          requiresApproval: true,
+        };
+        startActivityItem({
+          callId,
+          tool: "clipboardAction",
+          status: "awaiting_approval",
+          summary: clipAction.summary,
+          commandOrArgs: formatCommandOrArgs("clipboardAction", args),
+          target: "Windows Clipboard",
+        });
+        enqueuePendingAction(clipAction);
+        return;
+      }
+
+      const activityId = startActivityItem({
+        callId,
+        tool: "clipboardAction",
+        status: "running",
+        summary: "Read text from Windows clipboard",
+        commandOrArgs: "Read current Windows clipboard text",
+        target: "Windows Clipboard",
+      });
+      let ok = true;
       let result = "";
       try {
-        if (op === "write") {
-          const text = String(args.text ?? "");
-          if (window.skydiveDesktop) {
-            await window.skydiveDesktop.writeClipboardText(text);
-          } else {
-            await navigator.clipboard.writeText(text);
-          }
-          result = `Copied ${text.length} characters to Windows clipboard.`;
-          appendOrUpdateTranscript("system", result, false);
-        } else {
-          const clipText = window.skydiveDesktop
-            ? await window.skydiveDesktop.readClipboardText()
-            : await navigator.clipboard.readText();
-          result = clipText
-            ? `Clipboard contents:\n${clipText.slice(0, 4000)}`
-            : "Clipboard is currently empty.";
-          appendOrUpdateTranscript("system", "Read text from clipboard.", false);
-        }
+        const clipText = window.skydiveDesktop
+          ? await window.skydiveDesktop.readClipboardText()
+          : await navigator.clipboard.readText();
+        result = clipText
+          ? `Clipboard contents:\n${clipText.slice(0, 4000)}`
+          : "Clipboard is currently empty.";
+        appendOrUpdateTranscript("system", "Read text from clipboard.", false);
       } catch (err: unknown) {
+        ok = false;
         result =
           err instanceof Error ? `Clipboard error: ${err.message}` : "Clipboard access denied.";
       }
+
+      updateActivityItem(
+        { id: activityId },
+        { status: ok ? "completed" : "failed", output: result, stderr: ok ? undefined : result }
+      );
 
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         try {
@@ -769,21 +1199,157 @@ export function useSkydiveSession(
         }
       }
     },
-    [appendOrUpdateTranscript]
+    [appendOrUpdateTranscript, enqueuePendingAction, formatCommandOrArgs, startActivityItem, updateActivityItem]
+  );
+
+  const handleWebSearchToolCall = useCallback(
+    async (callId: string, args: Record<string, unknown>) => {
+      const query = String(args.query || "").trim();
+      const purpose = typeof args.purpose === "string" ? args.purpose.trim() : "";
+
+      if (!settingsRef.current.controlPermissions?.allowWebSearch) {
+        const blockedMsg =
+          "Web Search is disabled in Computer Control Permissions. Ask the user to enable Real-Time Web Search in Preferences if live verification is needed.";
+        const blockedId = startActivityItem({
+          callId,
+          tool: "webSearch",
+          status: "cancelled",
+          summary: "Blocked: Web Search disabled",
+          commandOrArgs: query || "(empty query)",
+          target: "webSearch",
+        });
+        updateActivityItem({ id: blockedId }, { output: blockedMsg });
+        recordGodAction("webSearch", `Blocked search: ${query || "empty"}`, false, blockedMsg);
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          try {
+            wsRef.current.send(
+              JSON.stringify({ type: "toolResponse", callId, name: "webSearch", result: blockedMsg })
+            );
+          } catch {
+            // Ignore closed socket
+          }
+        }
+        return;
+      }
+
+      if (!query) {
+        const emptyMsg = "Web Search failed: empty query provided.";
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          try {
+            wsRef.current.send(
+              JSON.stringify({ type: "toolResponse", callId, name: "webSearch", result: emptyMsg })
+            );
+          } catch {
+            // Ignore closed socket
+          }
+        }
+        return;
+      }
+
+      const activityId = startActivityItem({
+        callId,
+        tool: "webSearch",
+        status: "running",
+        summary: `Search: ${query.slice(0, 72)}`,
+        commandOrArgs: purpose ? `[${purpose}] ${query}` : query,
+        target: "Google Search",
+      });
+
+      let ok = false;
+      let resultText = "";
+      let sources: SearchSource[] = [];
+
+      try {
+        const res = await fetch("/api/search", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            query,
+            purpose: purpose || undefined,
+            allowWebSearch: true,
+          }),
+        });
+        const raw = await res.text();
+        let data: {
+          ok?: boolean;
+          answer?: string;
+          sources?: SearchSource[];
+          error?: string;
+        } = {};
+        try {
+          data = JSON.parse(raw);
+        } catch {
+          data = { error: raw || "Non-JSON response from /api/search." };
+        }
+        if (!res.ok) {
+          throw new Error(data.error || `Search failed with status ${res.status}`);
+        }
+        ok = true;
+        sources = Array.isArray(data.sources) ? data.sources : [];
+        const answer = (data.answer || "No search summary returned.").trim();
+        const sourceLines = sources.map((s, idx) => `${idx + 1}. ${s.title ? `${s.title} — ` : ""}${s.url}`);
+        resultText = sourceLines.length
+          ? `${answer}\n\nSources:\n${sourceLines.join("\n")}`
+          : answer;
+        appendOrUpdateTranscript(
+          "system",
+          `Verified via live search: "${query}"`,
+          false,
+          false,
+          undefined,
+          sources
+        );
+      } catch (err: unknown) {
+        ok = false;
+        resultText = err instanceof Error ? `Web Search error: ${err.message}` : "Live web search failed.";
+      }
+
+      updateActivityItem(
+        { id: activityId },
+        {
+          status: ok ? "completed" : "failed",
+          output: resultText,
+          stderr: ok ? undefined : resultText,
+        }
+      );
+      recordGodAction("webSearch", `Search: ${query.slice(0, 72)}`, ok, resultText);
+
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        try {
+          wsRef.current.send(
+            JSON.stringify({
+              type: "toolResponse",
+              callId,
+              name: "webSearch",
+              result: resultText,
+            })
+          );
+        } catch {
+          // Ignore closed socket
+        }
+      }
+    },
+    [appendOrUpdateTranscript, recordGodAction, startActivityItem, updateActivityItem]
   );
 
   const approvePendingAction = useCallback(async () => {
-    if (!pendingAction) return;
-    const action = pendingAction;
-    setPendingAction(null);
+    const action = pendingActionRef.current;
+    if (!action) return;
+    shiftNextPendingAction();
     await executeApprovedAction(action);
-  }, [executeApprovedAction, pendingAction]);
+  }, [executeApprovedAction, shiftNextPendingAction]);
 
   const approvePendingFileDiff = useCallback(async () => {
-    const diff = pendingFileDiff;
+    const diff = pendingFileDiffRef.current;
     if (!diff) return;
+    pendingFileDiffRef.current = null;
     setPendingFileDiff(null);
-    const res = await runDirectGodTool("fileSystemOp", diff.godArgs, `Write ${diff.filePath}`);
+    const res = await runDirectGodTool(
+      "fileSystemOp",
+      diff.godArgs,
+      `Write ${diff.filePath}`,
+      diff.callId
+    );
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       try {
         wsRef.current.send(
@@ -799,12 +1365,17 @@ export function useSkydiveSession(
       }
     }
     appendOrUpdateTranscript("system", `Applied file edit: ${diff.filePath}`, false);
-  }, [appendOrUpdateTranscript, pendingFileDiff, runDirectGodTool]);
+  }, [appendOrUpdateTranscript, runDirectGodTool]);
 
   const rejectPendingFileDiff = useCallback(() => {
-    const diff = pendingFileDiff;
+    const diff = pendingFileDiffRef.current;
     if (!diff) return;
+    pendingFileDiffRef.current = null;
     setPendingFileDiff(null);
+    updateActivityItem(
+      { callId: diff.callId },
+      { status: "cancelled", output: "Cancelled after diff review." }
+    );
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       try {
         wsRef.current.send(
@@ -820,12 +1391,16 @@ export function useSkydiveSession(
       }
     }
     appendOrUpdateTranscript("system", `Cancelled overwrite: ${diff.filePath}`, false);
-  }, [appendOrUpdateTranscript, pendingFileDiff]);
+  }, [appendOrUpdateTranscript, updateActivityItem]);
 
   const denyPendingAction = useCallback(() => {
-    if (!pendingAction) return;
-    const action = pendingAction;
-    setPendingAction(null);
+    const action = pendingActionRef.current;
+    if (!action) return;
+    shiftNextPendingAction();
+    updateActivityItem(
+      { callId: action.callId },
+      { status: "cancelled", output: "Denied by user." }
+    );
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       try {
         wsRef.current.send(
@@ -835,7 +1410,9 @@ export function useSkydiveSession(
             name:
               action.workspaceToolName ||
               action.godToolName ||
-              "proposeDesktopAction",
+              (action.actionType === "clipboardAction"
+                ? "clipboardAction"
+                : "proposeDesktopAction"),
             result: "User denied this action. Do not perform it.",
           })
         );
@@ -844,7 +1421,61 @@ export function useSkydiveSession(
       }
     }
     appendOrUpdateTranscript("system", `Action cancelled: ${action.summary}`, false);
-  }, [appendOrUpdateTranscript, pendingAction]);
+  }, [appendOrUpdateTranscript, shiftNextPendingAction, updateActivityItem]);
+
+  const cancelActivityItem = useCallback(
+    (id: string) => {
+      const target = activityFeed.find((item) => item.id === id);
+      if (!target) return;
+      if (
+        target.status !== "running" &&
+        target.status !== "queued" &&
+        target.status !== "awaiting_approval"
+      ) {
+        return;
+      }
+
+      if (target.callId) {
+        if (pendingActionRef.current?.callId === target.callId) {
+          shiftNextPendingAction();
+        } else {
+          const idx = pendingActionQueueRef.current.findIndex(
+            (a) => a.callId === target.callId
+          );
+          if (idx >= 0) {
+            pendingActionQueueRef.current.splice(idx, 1);
+            setQueuedApprovalCount(pendingActionQueueRef.current.length);
+          }
+        }
+        if (pendingFileDiffRef.current?.callId === target.callId) {
+          pendingFileDiffRef.current = null;
+          setPendingFileDiff(null);
+        }
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          try {
+            wsRef.current.send(
+              JSON.stringify({
+                type: "toolResponse",
+                callId: target.callId,
+                name: target.tool,
+                result: "Cancelled by user from Activity terminal.",
+              })
+            );
+          } catch {
+            // Ignore closed socket
+          }
+        }
+      }
+      if (target.category === "desktop") {
+        void window.skydiveDesktop?.releaseAllInputs?.();
+      }
+      updateActivityItem(
+        { id },
+        { status: "cancelled", output: "Cancelled / killed by user." }
+      );
+    },
+    [activityFeed, shiftNextPendingAction, updateActivityItem]
+  );
 
   const emergencyHalt = useCallback(
     (
@@ -860,17 +1491,27 @@ export function useSkydiveSession(
         setIsMicMuted(settingsRef.current.pushToTalk);
       }
       setTaskPlan((prev) => (prev ? { ...prev, paused: true } : prev));
-      if (pendingAction) {
+      const toCancel: PendingDesktopAction[] = [];
+      if (pendingActionRef.current) {
+        toCancel.push(pendingActionRef.current);
+      }
+      if (pendingActionQueueRef.current.length > 0) {
+        toCancel.push(...pendingActionQueueRef.current);
+        pendingActionQueueRef.current = [];
+      }
+      for (const act of toCancel) {
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
           try {
             wsRef.current.send(
               JSON.stringify({
                 type: "toolResponse",
-                callId: pendingAction.callId,
+                callId: act.callId,
                 name:
-                  pendingAction.workspaceToolName ||
-                  pendingAction.godToolName ||
-                  "proposeDesktopAction",
+                  act.workspaceToolName ||
+                  act.godToolName ||
+                  (act.actionType === "clipboardAction"
+                    ? "clipboardAction"
+                    : "proposeDesktopAction"),
                 result: "User interrupted/halted execution. Stop all actions immediately.",
               })
             );
@@ -878,15 +1519,31 @@ export function useSkydiveSession(
             // Ignore closed socket
           }
         }
-        setPendingAction(null);
       }
-      if (pendingFileDiff) {
+      if (toCancel.length > 0) {
+        for (const act of toCancel) {
+          updateActivityItem(
+            { callId: act.callId },
+            { status: "cancelled", output: reason }
+          );
+        }
+        pendingActionRef.current = null;
+        setPendingAction(null);
+        setQueuedApprovalCount(0);
+      }
+      window.skydiveDesktop?.clearDesktopOverlay?.().catch(() => {});
+      const activeDiff = pendingFileDiffRef.current;
+      if (activeDiff) {
+        updateActivityItem(
+          { callId: activeDiff.callId },
+          { status: "cancelled", output: reason }
+        );
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
           try {
             wsRef.current.send(
               JSON.stringify({
                 type: "toolResponse",
-                callId: pendingFileDiff.callId,
+                callId: activeDiff.callId,
                 name: "fileSystemOp",
                 result: "User halted execution while reviewing file diff.",
               })
@@ -895,15 +1552,21 @@ export function useSkydiveSession(
             // Ignore closed socket
           }
         }
+        pendingFileDiffRef.current = null;
         setPendingFileDiff(null);
       }
+      setIsThinking(false);
       setHaltedBanner(reason);
       appendOrUpdateTranscript("system", reason, false);
-      window.setTimeout(() => {
+      if (haltedBannerTimerRef.current) {
+        window.clearTimeout(haltedBannerTimerRef.current);
+      }
+      haltedBannerTimerRef.current = window.setTimeout(() => {
+        haltedBannerTimerRef.current = null;
         setHaltedBanner(null);
       }, 3500);
     },
-    [appendOrUpdateTranscript, pendingAction, pendingFileDiff, stopPlaybackQueue]
+    [appendOrUpdateTranscript, stopPlaybackQueue, updateActivityItem]
   );
 
   // Connect screen share audio track into live input AudioContext when active
@@ -916,6 +1579,14 @@ export function useSkydiveSession(
       }
       systemAudioSourceRef.current = null;
     }
+    if (systemAudioGainNodeRef.current) {
+      try {
+        systemAudioGainNodeRef.current.disconnect();
+      } catch {
+        // Ignore
+      }
+      systemAudioGainNodeRef.current = null;
+    }
 
     const screenAudioTrack = screenStreamRef.current?.getAudioTracks()[0];
     if (screenAudioTrack && settingsRef.current.includeSystemAudio) {
@@ -926,6 +1597,7 @@ export function useSkydiveSession(
       sysSrc.connect(sysGain);
       sysGain.connect(processor);
       systemAudioSourceRef.current = sysSrc;
+      systemAudioGainNodeRef.current = sysGain;
       setIsSystemAudioActive(true);
     } else {
       setIsSystemAudioActive(false);
@@ -978,6 +1650,16 @@ export function useSkydiveSession(
       outputAudioCtxRef.current = outputCtx;
       nextStartTimeRef.current = outputCtx.currentTime;
 
+      const outAnalyser = outputCtx.createAnalyser();
+      outAnalyser.fftSize = 64;
+      outAnalyser.smoothingTimeConstant = 0.65;
+      const outGain = outputCtx.createGain();
+      outGain.gain.value = 1;
+      outGain.connect(outAnalyser);
+      outAnalyser.connect(outputCtx.destination);
+      outputAnalyserRef.current = outAnalyser;
+      outputGainNodeRef.current = outGain;
+
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
       const ws = new WebSocket(`${proto}//${window.location.host}/live`);
       wsRef.current = ws;
@@ -997,6 +1679,7 @@ export function useSkydiveSession(
       };
 
       ws.onmessage = (event) => {
+        if (attemptId !== sessionAttemptIdRef.current) return;
         try {
           const msg = JSON.parse(event.data as string) as {
             type?: string;
@@ -1011,18 +1694,27 @@ export function useSkydiveSession(
 
           if (msg.type === "ready") {
             setVoiceState("live");
+            playSynthCue("voiceConnect", settingsRef.current.soundEffectsEnabled);
             appendOrUpdateTranscript(
               "system",
               `Skydive God Mode active (${settingsRef.current.voiceName} · ${settingsRef.current.pacing}).`,
               false
             );
+          } else if (msg.type === "thinking" && msg.text) {
+            setIsThinking(true);
+            setLiveThoughtText((prev) => {
+              const combined = prev ? `${prev}${msg.text}` : msg.text!;
+              return combined.length > 4000 ? combined.slice(-4000) : combined;
+            });
           } else if (msg.type === "audio" && msg.data && outputAudioCtxRef.current) {
             const ctx = outputAudioCtxRef.current;
             const buffer = base64Pcm16ToAudioBuffer(ctx, msg.data, 24000);
             if (buffer) {
+              setIsThinking(false);
+              setIsSpeaking(true);
               const source = ctx.createBufferSource();
               source.buffer = buffer;
-              source.connect(ctx.destination);
+              source.connect(outputGainNodeRef.current ?? ctx.destination);
 
               const startAt = Math.max(ctx.currentTime + 0.01, nextStartTimeRef.current);
               source.start(startAt);
@@ -1030,33 +1722,74 @@ export function useSkydiveSession(
               activeSourcesRef.current.add(source);
               source.onended = () => {
                 activeSourcesRef.current.delete(source);
+                if (activeSourcesRef.current.size === 0) {
+                  setIsSpeaking(false);
+                }
               };
             }
           } else if (msg.type === "annotation" && msg.annotation) {
-            const ann = normalizeAnnotationPayload(msg.annotation);
+            const ann = normalizeAnnotationPayload(
+              msg.annotation,
+              activeDisplayIdRef.current
+            );
             setAnnotations((prev) => [...prev.slice(-5), ann]);
           } else if (msg.type === "taskPlan" && msg.args) {
             const title = String(msg.args.title || "Workflow Plan");
             const rawSteps = Array.isArray(msg.args.steps) ? msg.args.steps : [];
             setTaskPlan({
-              id: `${Date.now()}`,
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
               title,
               paused: false,
               steps: rawSteps.map((s, idx) => ({
-                id: `step-${idx}-${Date.now()}`,
+                id: `step-${idx}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
                 title: String(s),
                 status: "pending",
               })),
             });
           } else if (msg.type === "clipboardAction" && msg.callId && msg.args) {
             void handleClipboardToolCall(msg.callId, msg.args);
+          } else if (msg.type === "webSearchAction" && msg.callId && msg.args) {
+            void handleWebSearchToolCall(msg.callId, msg.args);
           } else if (msg.type === "workspaceAction" && msg.toolName && msg.callId && msg.args) {
             const wsToolName = msg.toolName as WorkspaceToolName;
             const args = msg.args;
+            const perms = settingsRef.current.controlPermissions;
+            const isOfficeOrFile =
+              wsToolName === "officeContext" ||
+              wsToolName === "officeWord" ||
+              wsToolName === "officeExcel" ||
+              wsToolName === "officePowerPoint" ||
+              wsToolName === "outlookAction";
+            const isLocalFile = wsToolName === "universalFile";
+            const blockedReason =
+              isOfficeOrFile && !perms?.allowOfficeControl
+                ? "Office & Outlook automation is disabled in Computer Control Permissions."
+                : isLocalFile && !perms?.allowFileAccess
+                ? "Local file access is disabled in Computer Control Permissions."
+                : wsToolName.startsWith("workspace") && !perms?.allowWorkspaceControl
+                ? "Google Workspace actions are disabled in Computer Control Permissions."
+                : null;
+            if (blockedReason) {
+              const blockedId = startActivityItem({
+                callId: msg.callId,
+                tool: wsToolName,
+                status: "cancelled",
+                summary: blockedReason,
+                commandOrArgs: formatCommandOrArgs(wsToolName, args),
+                target: wsToolName,
+              });
+              updateActivityItem({ id: blockedId }, { output: blockedReason });
+              try {
+                ws.send(JSON.stringify({ type: "toolResponse", callId: msg.callId, name: wsToolName, result: blockedReason }));
+              } catch {
+                // Ignore closed socket
+              }
+              return;
+            }
             const { summary, target } = summarizeWorkspaceCall(wsToolName, args);
             const mutating = isMutatingWorkspaceCall(wsToolName, args);
             const wsAction: PendingDesktopAction = {
-              id: `${Date.now()}`,
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
               callId: msg.callId,
               actionType: wsToolName,
               summary,
@@ -1072,14 +1805,52 @@ export function useSkydiveSession(
               workspaceToolName: wsToolName,
               workspaceArgs: args,
             };
+            startActivityItem({
+              callId: msg.callId,
+              tool: wsToolName,
+              status: mutating ? "awaiting_approval" : "running",
+              summary,
+              commandOrArgs: formatCommandOrArgs(wsToolName, args),
+              target,
+            });
             if (!mutating) {
               void executeApprovedAction(wsAction);
             } else {
-              setPendingAction(wsAction);
+              enqueuePendingAction(wsAction);
             }
           } else if (msg.type === "godAction" && msg.toolName && msg.callId && msg.args) {
             const toolName = msg.toolName;
             const args = msg.args;
+            const perms = settingsRef.current.controlPermissions;
+            const godBlocked =
+              (toolName === "runShell" && !perms?.allowShellCommands)
+                ? "Shell & terminal execution is disabled in Computer Control Permissions."
+                : (toolName === "fileSystemOp" && !perms?.allowFileAccess)
+                ? "Local file access is disabled in Computer Control Permissions."
+                : (toolName === "manageProcess" && !perms?.allowProcessControl)
+                ? "App & process control is disabled in Computer Control Permissions."
+                : (toolName === "uiAutomation" && !perms?.allowUiAutomation)
+                ? "Windows UI Automation is disabled in Computer Control Permissions."
+                : (toolName === "systemControl" && !perms?.allowSystemPower)
+                ? "System volume, media & lock control is disabled in Computer Control Permissions."
+                : null;
+            if (godBlocked) {
+              const blockedId = startActivityItem({
+                callId: msg.callId,
+                tool: toolName,
+                status: "cancelled",
+                summary: godBlocked,
+                commandOrArgs: formatCommandOrArgs(toolName, args),
+                target: String(args.path || args.target || "Windows OS"),
+              });
+              updateActivityItem({ id: blockedId }, { output: godBlocked });
+              try {
+                ws.send(JSON.stringify({ type: "toolResponse", callId: msg.callId, name: toolName, result: godBlocked }));
+              } catch {
+                // Ignore closed socket
+              }
+              return;
+            }
             const opStr = String(args.operation || args.action || "").toLowerCase();
             const shellCmd = String(args.command || "");
             const hasMutatingShellOps =
@@ -1091,6 +1862,8 @@ export function useSkydiveSession(
                 (args.destructive !== false || hasMutatingShellOps)) ||
               (toolName === "manageProcess" && opStr === "kill") ||
               (toolName === "fileSystemOp" && (opStr === "write" || opStr === "delete")) ||
+              (toolName === "uiAutomation" &&
+                (opStr === "invokebyname" || opStr === "setvaluebyname")) ||
               (toolName === "systemControl" && String(args.action || "") === "lockWorkstation");
 
             const summary =
@@ -1104,11 +1877,39 @@ export function useSkydiveSession(
                 ? `UI ${String(args.operation || "findElements")} ${String(args.name || "")}`.trim()
                 : `System ${String(args.action || "")}`;
 
+            const profileMode = getActiveAppProfileMode();
+            const isReadOnlyBlocked =
+              profileMode === "readonly" &&
+              (toolName === "runShell" ||
+                (toolName === "manageProcess" && opStr === "kill") ||
+                (toolName === "fileSystemOp" && (opStr === "write" || opStr === "delete")) ||
+                (toolName === "uiAutomation" &&
+                  (opStr === "invokebyname" || opStr === "setvaluebyname")));
+            if (isReadOnlyBlocked) {
+              const roMsg = `Blocked by read-only app profile for "${activeWindowInfoRef.current?.processName || activeWindowInfoRef.current?.title || "focused app"}".`;
+              const blockedId = startActivityItem({
+                callId: msg.callId,
+                tool: toolName,
+                status: "cancelled",
+                summary: roMsg,
+                commandOrArgs: formatCommandOrArgs(toolName, args),
+                target: String(args.path || args.target || "Windows OS"),
+              });
+              updateActivityItem({ id: blockedId }, { output: roMsg });
+              try {
+                ws.send(JSON.stringify({ type: "toolResponse", callId: msg.callId, name: toolName, result: roMsg }));
+              } catch {
+                // Ignore closed socket
+              }
+              return;
+            }
+
             const canAutoRun =
-              settingsRef.current.godAutonomy === "full_auto" || !isDestructive;
+              profileMode !== "confirm_all" &&
+              (settingsRef.current.godAutonomy === "full_auto" || !isDestructive);
 
             const godAction: PendingDesktopAction = {
-              id: `${Date.now()}`,
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
               callId: msg.callId,
               actionType: toolName,
               summary,
@@ -1125,19 +1926,36 @@ export function useSkydiveSession(
               godArgs: args,
             };
 
-            if (
+            const readFileTextFn = window.skydiveDesktop?.readFileText;
+            const needsDiffPreview = Boolean(
               toolName === "fileSystemOp" &&
               opStr === "write" &&
               settingsRef.current.diffPreviewBeforeWrite &&
-              window.skydiveDesktop?.readFileText
-            ) {
+              readFileTextFn &&
+              !pendingFileDiffRef.current
+            );
+
+            startActivityItem({
+              callId: msg.callId,
+              tool: toolName,
+              status: needsDiffPreview || !canAutoRun ? "awaiting_approval" : "running",
+              summary,
+              commandOrArgs: formatCommandOrArgs(toolName, args),
+              target: godAction.targetDescription,
+            });
+
+            if (needsDiffPreview && readFileTextFn) {
               const targetPath = String(args.path || "");
               const afterContent = String(args.content ?? "");
-              void window.skydiveDesktop
-                .readFileText(targetPath)
+              void readFileTextFn(targetPath)
                 .then((existing) => {
-                  setPendingFileDiff({
-                    id: `${Date.now()}`,
+                  if (attemptId !== sessionAttemptIdRef.current) return;
+                  if (pendingFileDiffRef.current) {
+                    enqueuePendingAction(godAction);
+                    return;
+                  }
+                  const nextDiff: PendingFileDiff = {
+                    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
                     callId: msg.callId!,
                     filePath: targetPath,
                     beforeContent: existing.exists ? existing.content : "",
@@ -1146,13 +1964,15 @@ export function useSkydiveSession(
                       ? "Overwriting an existing file"
                       : "Creating a new file",
                     godArgs: args,
-                  });
+                  };
+                  pendingFileDiffRef.current = nextDiff;
+                  setPendingFileDiff(nextDiff);
                 })
-                .catch(() => setPendingAction(godAction));
+                .catch(() => enqueuePendingAction(godAction));
             } else if (canAutoRun) {
               void executeApprovedAction(godAction);
             } else {
-              setPendingAction(godAction);
+              enqueuePendingAction(godAction);
             }
           } else if (msg.type === "proposedAction" && msg.callId && msg.args) {
             const args = msg.args;
@@ -1161,18 +1981,85 @@ export function useSkydiveSession(
               ? typeRaw
               : "click";
 
+            const perms = settingsRef.current.controlPermissions;
+            if (!perms?.allowMouseKeyboard) {
+              const blockedMsg = "Mouse, scroll & keyboard control is disabled in Computer Control Permissions.";
+              const blockedId = startActivityItem({
+                callId: msg.callId,
+                tool: actionType,
+                status: "cancelled",
+                summary: blockedMsg,
+                commandOrArgs: formatCommandOrArgs(actionType, args),
+                target: String(args.targetDescription || "Active window"),
+              });
+              updateActivityItem({ id: blockedId }, { output: blockedMsg });
+              try {
+                ws.send(JSON.stringify({ type: "toolResponse", callId: msg.callId, name: "proposeDesktopAction", result: blockedMsg }));
+              } catch {
+                // Ignore closed socket
+              }
+              return;
+            }
+
+            const inputProfileMode = getActiveAppProfileMode();
+            if (
+              inputProfileMode === "readonly" &&
+              actionType !== "move" &&
+              actionType !== "scroll"
+            ) {
+              const roMsg = `Input blocked by read-only profile for "${activeWindowInfoRef.current?.processName || activeWindowInfoRef.current?.title || "focused app"}".`;
+              const blockedId = startActivityItem({
+                callId: msg.callId,
+                tool: actionType,
+                status: "cancelled",
+                summary: roMsg,
+                commandOrArgs: formatCommandOrArgs(actionType, args),
+                target: String(args.targetDescription || "Active window"),
+              });
+              updateActivityItem({ id: blockedId }, { output: roMsg });
+              try {
+                ws.send(JSON.stringify({ type: "toolResponse", callId: msg.callId, name: "proposeDesktopAction", result: roMsg }));
+              } catch {
+                // Ignore closed socket
+              }
+              return;
+            }
+
             const isGodFullAuto = settingsRef.current.godAutonomy === "full_auto";
-            const requiresApproval =
-              settingsRef.current.requireActionApproval !== false ||
-              !isGodFullAuto ||
-              Boolean(args.highStakes) ||
+            const allowDirectInput = Boolean(perms.allowDirectAutonomousInput);
+            const isSafeAutoAction =
+              actionType === "move" ||
+              actionType === "hover" ||
+              actionType === "scroll" ||
+              actionType === "launch" ||
+              actionType === "focusWindow" ||
+              actionType === "releaseAll";
+            const isRiskyHotkey =
+              actionType === "hotkey" &&
+              isRiskyInputHotkey(typeof args.textOrKeys === "string" ? args.textOrKeys : "");
+            const isDirectPointerOrType =
               actionType === "click" ||
               actionType === "doubleClick" ||
+              actionType === "tripleClick" ||
               actionType === "rightClick" ||
-              actionType === "drag";
+              actionType === "middleClick" ||
+              actionType === "drag" ||
+              actionType === "type";
+            // Auto-run safe actions; prompt only on risky/destructive actions (or confirm_all apps).
+            const requiresApproval =
+              inputProfileMode === "confirm_all" ||
+              Boolean(args.highStakes) ||
+              (isRiskyHotkey && !isGodFullAuto) ||
+              (isDirectPointerOrType &&
+                (!allowDirectInput || settingsRef.current.requireActionApproval === true) &&
+                !isGodFullAuto) ||
+              (!isSafeAutoAction &&
+                !isDirectPointerOrType &&
+                actionType !== "hotkey" &&
+                !isGodFullAuto);
 
             const proposed: PendingDesktopAction = {
-              id: `${Date.now()}`,
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
               callId: msg.callId,
               actionType,
               summary: String(args.summary || "Perform desktop action"),
@@ -1201,28 +2088,45 @@ export function useSkydiveSession(
               requiresApproval,
             };
 
+            startActivityItem({
+              callId: msg.callId,
+              tool: actionType,
+              status: proposed.requiresApproval ? "awaiting_approval" : "running",
+              summary: proposed.summary,
+              commandOrArgs: formatCommandOrArgs(actionType, args, proposed.textOrKeys),
+              target: proposed.targetDescription,
+            });
+
             if (!proposed.requiresApproval) {
               void executeApprovedAction(proposed);
             } else {
-              setPendingAction(proposed);
+              enqueuePendingAction(proposed);
             }
           } else if (msg.type === "interrupted") {
             stopPlaybackQueue();
+            setIsThinking(false);
             userTurnOpenRef.current = false;
             assistantTurnOpenRef.current = false;
           } else if (msg.type === "turnComplete") {
+            setIsThinking(false);
             userTurnOpenRef.current = false;
             assistantTurnOpenRef.current = false;
           } else if (msg.type === "inputTranscript" && msg.text) {
             const shouldAppend = userTurnOpenRef.current;
+            if (!shouldAppend) {
+              setLiveThoughtText("");
+            }
             userTurnOpenRef.current = true;
             assistantTurnOpenRef.current = false;
-            appendOrUpdateTranscript("user", msg.text, shouldAppend);
-            extensionsRef.current.onVoiceTranscript?.(msg.text);
+            setIsThinking(true);
+            const cleanedText = cleanSpeechTranscript(msg.text);
+            appendOrUpdateTranscript("user", cleanedText, shouldAppend);
+            extensionsRef.current.onVoiceTranscript?.(cleanedText);
           } else if (msg.type === "outputTranscript" && msg.text) {
             const shouldAppend = assistantTurnOpenRef.current;
             assistantTurnOpenRef.current = true;
             userTurnOpenRef.current = false;
+            setIsThinking(false);
             appendOrUpdateTranscript("assistant", msg.text, shouldAppend);
           } else if (msg.type === "error") {
             setErrorMessage(msg.message || "Voice stream error.");
@@ -1240,14 +2144,17 @@ export function useSkydiveSession(
       };
 
       ws.onerror = () => {
+        if (attemptId !== sessionAttemptIdRef.current) return;
         setErrorMessage("WebSocket connection to Skydive voice bridge failed.");
         cleanupMediaAndSocket();
         setVoiceState("error");
       };
 
       ws.onclose = () => {
+        if (attemptId !== sessionAttemptIdRef.current) return;
         if (voiceStateRef.current !== "idle" && voiceStateRef.current !== "error") {
-          stopVoiceSession();
+          cleanupMediaAndSocket();
+          setVoiceState("idle");
         }
       };
 
@@ -1256,6 +2163,11 @@ export function useSkydiveSession(
       micGain.gain.value = isMicMutedRef.current ? 0 : 1;
       micGainNodeRef.current = micGain;
 
+      const inAnalyser = inputCtx.createAnalyser();
+      inAnalyser.fftSize = 64;
+      inAnalyser.smoothingTimeConstant = 0.65;
+      inputAnalyserRef.current = inAnalyser;
+
       const processor = inputCtx.createScriptProcessor(4096, 1, 1);
       processorRef.current = processor;
 
@@ -1263,21 +2175,73 @@ export function useSkydiveSession(
       silentGain.gain.value = 0;
 
       source.connect(micGain);
-      micGain.connect(processor);
+      micGain.connect(inAnalyser);
+      inAnalyser.connect(processor);
       attachSystemAudioToInput(inputCtx, processor);
       processor.connect(silentGain);
       silentGain.connect(inputCtx.destination);
 
+      // Sample combined mic + Gemini speaker FFT into audioBandsRef without React re-renders
+      const inBins = new Uint8Array(inAnalyser.frequencyBinCount);
+      const outBins = new Uint8Array(outAnalyser.frequencyBinCount);
+      if (fftTimerRef.current !== null) {
+        window.clearInterval(fftTimerRef.current);
+      }
+      fftTimerRef.current = window.setInterval(() => {
+        if (document.hidden) return;
+        const bands = audioBandsRef.current;
+        const ia = inputAnalyserRef.current;
+        const oa = outputAnalyserRef.current;
+        if (ia && !isMicMutedRef.current) {
+          ia.getByteFrequencyData(inBins);
+        } else {
+          inBins.fill(0);
+        }
+        if (oa && activeSourcesRef.current.size > 0) {
+          oa.getByteFrequencyData(outBins);
+        } else {
+          outBins.fill(0);
+        }
+        const totalBins = Math.min(28, Math.max(inBins.length, outBins.length));
+        for (let b = 0; b < 14; b++) {
+          const i0 = Math.floor((b / 14) * totalBins);
+          const i1 = Math.max(i0 + 1, Math.floor(((b + 1) / 14) * totalBins));
+          let sum = 0;
+          let count = 0;
+          for (let i = i0; i < i1; i++) {
+            const vIn = (inBins[i] || 0) / 255;
+            const vOut = (outBins[i] || 0) / 255;
+            sum += Math.max(vIn, vOut);
+            count++;
+          }
+          const raw = count > 0 ? sum / count : 0;
+          // Slight perceptual boost on upper voice frequencies
+          const shaped = Math.min(1, Math.pow(raw, 0.85) * (1.05 + b * 0.03));
+          bands[b] = shaped;
+        }
+      }, 33);
+
       processor.onaudioprocess = (e) => {
+        if (attemptId !== sessionAttemptIdRef.current) return;
         const samples = e.inputBuffer.getChannelData(0);
         const sysActive =
           Boolean(screenStreamRef.current?.getAudioTracks().length) &&
           settingsRef.current.includeSystemAudio;
         if (isMicMutedRef.current && !sysActive) {
-          setMicLevel(0);
+          if (lastMicLevelRef.current !== 0) {
+            lastMicLevelRef.current = 0;
+            setMicLevel(0);
+          }
           return;
         }
-        setMicLevel(isMicMutedRef.current ? 0 : computeRmsLevel(samples));
+        const nextLevel = isMicMutedRef.current ? 0 : computeRmsLevel(samples);
+        if (
+          Math.abs(nextLevel - lastMicLevelRef.current) > 0.01 ||
+          (nextLevel === 0 && lastMicLevelRef.current !== 0)
+        ) {
+          lastMicLevelRef.current = nextLevel;
+          setMicLevel(nextLevel);
+        }
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
           try {
             const base64 = float32ToPcm16Base64(samples);
@@ -1287,7 +2251,17 @@ export function useSkydiveSession(
           }
         }
       };
+      micPermissionDeniedRef.current = false;
     } catch (err: unknown) {
+      if (
+        err instanceof DOMException &&
+        (err.name === "NotAllowedError" ||
+          err.name === "PermissionDeniedError" ||
+          err.name === "NotFoundError" ||
+          err.name === "NotReadableError")
+      ) {
+        micPermissionDeniedRef.current = true;
+      }
       const msg =
         err instanceof Error
           ? err.message
@@ -1300,10 +2274,13 @@ export function useSkydiveSession(
     appendOrUpdateTranscript,
     attachSystemAudioToInput,
     cleanupMediaAndSocket,
+    enqueuePendingAction,
     executeApprovedAction,
+    formatCommandOrArgs,
     handleClipboardToolCall,
+    handleWebSearchToolCall,
+    startActivityItem,
     stopPlaybackQueue,
-    stopVoiceSession,
   ]);
 
   const toggleMicMute = useCallback(() => {
@@ -1332,6 +2309,14 @@ export function useSkydiveSession(
       }
       systemAudioSourceRef.current = null;
     }
+    if (systemAudioGainNodeRef.current) {
+      try {
+        systemAudioGainNodeRef.current.disconnect();
+      } catch {
+        // Ignore
+      }
+      systemAudioGainNodeRef.current = null;
+    }
     if (screenStreamRef.current) {
       screenStreamRef.current.getTracks().forEach((t) => t.stop());
       screenStreamRef.current = null;
@@ -1347,12 +2332,86 @@ export function useSkydiveSession(
     setAnnotations([]);
   }, []);
 
+  // Sync annotations to full-desktop native click-through overlay (multi-monitor aware).
+  useEffect(() => {
+    void window.skydiveDesktop?.setDesktopAnnotations?.(annotations);
+  }, [annotations]);
+
+  // Project pre-action ghost target highlight directly over the destination button.
+  useEffect(() => {
+    const bridge = window.skydiveDesktop;
+    if (!bridge?.setGhostTarget) return;
+    if (
+      settings.ghostTargetPreview === false ||
+      !pendingAction ||
+      typeof pendingAction.x !== "number" ||
+      typeof pendingAction.y !== "number"
+    ) {
+      void bridge.setGhostTarget(null);
+      return;
+    }
+    void bridge.setGhostTarget({
+      active: true,
+      x: pendingAction.x,
+      y: pendingAction.y,
+      endX: pendingAction.endX,
+      endY: pendingAction.endY,
+      label: `${pendingAction.actionType}: ${pendingAction.summary}`.slice(0, 48),
+      actionType: pendingAction.actionType,
+      displayId: activeDisplayIdRef.current,
+    });
+  }, [pendingAction, settings.ghostTargetPreview]);
+
   useEffect(() => {
     if (!isScreenSharing) return;
     if (frameTimerRef.current !== null) {
       window.clearInterval(frameTimerRef.current);
     }
-    const intervalMs = PACING_INTERVAL_MS[settings.pacing] || 1000;
+
+    const modelSpeed = settings.modelSpeed || "balanced";
+    const adaptive = settings.adaptiveFrameCapture !== false;
+    const baseIntervalMs =
+      modelSpeed === "turbo"
+        ? 450
+        : modelSpeed === "deep"
+        ? Math.max(900, PACING_INTERVAL_MS[settings.pacing] || 1000)
+        : PACING_INTERVAL_MS[settings.pacing] || 1000;
+    const idleIntervalMs =
+      modelSpeed === "turbo" ? 1300 : modelSpeed === "deep" ? 2800 : 2000;
+    const pollMs = adaptive ? Math.min(350, baseIntervalMs) : baseIntervalMs;
+
+    let prevSample: Uint8ClampedArray | null = null;
+    let lastSentAt = 0;
+    const sampleCanvas = document.createElement("canvas");
+    sampleCanvas.width = 48;
+    sampleCanvas.height = 27;
+    const sampleCtx = sampleCanvas.getContext("2d", { willReadFrequently: true });
+
+    const measureMotion = (video: HTMLVideoElement | null): number => {
+      if (!video || !sampleCtx || video.readyState < 2) return 1;
+      try {
+        sampleCtx.drawImage(video, 0, 0, 48, 27);
+        const cur = sampleCtx.getImageData(0, 0, 48, 27).data;
+        if (!prevSample || prevSample.length !== cur.length) {
+          prevSample = new Uint8ClampedArray(cur);
+          return 1;
+        }
+        let changed = 0;
+        const pixels = 48 * 27;
+        for (let i = 0; i < cur.length; i += 4) {
+          const diff =
+            Math.abs(cur[i] - prevSample[i]) +
+            Math.abs(cur[i + 1] - prevSample[i + 1]) +
+            Math.abs(cur[i + 2] - prevSample[i + 2]);
+          if (diff > 36) changed += 1;
+        }
+        prevSample.set(cur);
+        return changed / pixels;
+      } catch {
+        return 1;
+      }
+    };
+
     frameTimerRef.current = window.setInterval(() => {
       if (
         !settingsRef.current.autoSendScreenFrames ||
@@ -1362,8 +2421,15 @@ export function useSkydiveSession(
       ) {
         return;
       }
+      const now = Date.now();
+      if (adaptive) {
+        const motion = measureMotion(screenVideoRef.current);
+        const targetGap = motion > 0.022 ? baseIntervalMs : idleIntervalMs;
+        if (now - lastSentAt < targetGap) return;
+      }
       const frameBase64 = captureVideoFrameBase64(screenVideoRef.current, 1280, 0.72);
       if (frameBase64) {
+        lastSentAt = now;
         try {
           wsRef.current.send(
             JSON.stringify({
@@ -1377,7 +2443,7 @@ export function useSkydiveSession(
           // Ignore closed socket
         }
       }
-    }, intervalMs);
+    }, pollMs);
 
     return () => {
       if (frameTimerRef.current !== null) {
@@ -1385,7 +2451,7 @@ export function useSkydiveSession(
         frameTimerRef.current = null;
       }
     };
-  }, [isScreenSharing, settings.pacing]);
+  }, [isScreenSharing, settings.pacing, settings.modelSpeed, settings.adaptiveFrameCapture]);
 
   const startElectronFrameFallback = useCallback(
     async (
@@ -1759,7 +2825,7 @@ export function useSkydiveSession(
 
   const sendAskQuery = useCallback(
     async (prompt: string, options: AskQueryOptions = {}) => {
-      const trimmed = prompt.trim();
+      const trimmed = cleanSpeechTranscript(prompt.trim());
       if (!trimmed) return;
       const {
         includeScreen = true,
@@ -1803,17 +2869,10 @@ export function useSkydiveSession(
         wsRef.current &&
         wsRef.current.readyState === WebSocket.OPEN &&
         !customImage &&
-        !cropRect
+        !cropRect &&
+        !systemInstructionOverride?.trim()
       ) {
         try {
-          if (systemInstructionOverride?.trim()) {
-            wsRef.current.send(
-              JSON.stringify({
-                type: "contextUpdate",
-                systemInstruction: systemInstructionOverride.trim(),
-              })
-            );
-          }
           if (imageBase64) {
             wsRef.current.send(
               JSON.stringify({ type: "video", data: imageBase64, mimeType })
@@ -1841,6 +2900,7 @@ export function useSkydiveSession(
             systemInstruction:
               systemInstructionOverride?.trim() || effectiveInstructionRef.current,
             includeAnnotationHint: Boolean(imageBase64) && !cropRect && !customImage,
+            allowWebSearch: Boolean(settingsRef.current.controlPermissions?.allowWebSearch),
           }),
         });
 
@@ -1848,6 +2908,7 @@ export function useSkydiveSession(
         let payload: {
           text?: string;
           annotations?: Array<Record<string, unknown>>;
+          sources?: SearchSource[];
           error?: string;
         } = {};
         try {
@@ -1860,14 +2921,20 @@ export function useSkydiveSession(
         }
 
         if (Array.isArray(payload.annotations) && payload.annotations.length > 0) {
-          setAnnotations(payload.annotations.map(normalizeAnnotationPayload));
+          setAnnotations(
+            payload.annotations.map((ann) =>
+              normalizeAnnotationPayload(ann, activeDisplayIdRef.current)
+            )
+          );
         }
 
         appendOrUpdateTranscript(
           "assistant",
           payload.text || "No response text returned.",
           false,
-          Boolean(imageBase64)
+          Boolean(imageBase64),
+          undefined,
+          Array.isArray(payload.sources) ? payload.sources : undefined
         );
       } catch (err: unknown) {
         setErrorMessage(
@@ -1877,7 +2944,7 @@ export function useSkydiveSession(
         setIsSendingQuery(false);
       }
     },
-    [appendOrUpdateTranscript, isScreenSharing]
+    [appendOrUpdateTranscript, isScreenSharing, recordGodAction]
   );
 
   const toggleTaskPlanPause = useCallback(() => {
@@ -1903,12 +2970,111 @@ export function useSkydiveSession(
     setTaskPlan(null);
   }, []);
 
+  const steerActiveTask = useCallback(
+    (instruction: string) => {
+      const clean = instruction.trim();
+      if (!clean) return;
+      stopPlaybackQueue();
+      // Keep completed progress intact while dropping unapproved queued steps.
+      setTaskPlan((prev) => (prev ? { ...prev, paused: false } : prev));
+      const dropped: PendingDesktopAction[] = [];
+      if (pendingActionRef.current) {
+        dropped.push(pendingActionRef.current);
+      }
+      if (pendingActionQueueRef.current.length > 0) {
+        dropped.push(...pendingActionQueueRef.current);
+        pendingActionQueueRef.current = [];
+      }
+      for (const act of dropped) {
+        updateActivityItem(
+          { callId: act.callId },
+          { status: "cancelled", output: `Steered mid-task: ${clean}` }
+        );
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          try {
+            const toolName =
+              act.workspaceToolName ||
+              act.godToolName ||
+              (act.actionType === "clipboardAction"
+                ? "clipboardAction"
+                : "proposeDesktopAction");
+            wsRef.current.send(
+              JSON.stringify({
+                type: "toolResponse",
+                callId: act.callId,
+                name: toolName,
+                result: `User steered mid-task before running this step. Keep completed work and follow the updated direction: ${clean}`,
+              })
+            );
+          } catch {
+            // Ignore closed socket
+          }
+        }
+      }
+      if (dropped.length > 0) {
+        pendingActionRef.current = null;
+        setPendingAction(null);
+        setQueuedApprovalCount(0);
+      }
+      const activeDiff = pendingFileDiffRef.current;
+      if (activeDiff) {
+        updateActivityItem(
+          { callId: activeDiff.callId },
+          { status: "cancelled", output: `Steered mid-task: ${clean}` }
+        );
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          try {
+            wsRef.current.send(
+              JSON.stringify({
+                type: "toolResponse",
+                callId: activeDiff.callId,
+                name: "fileSystemOp",
+                result: `User steered mid-task while reviewing file diff. Keep completed work and follow: ${clean}`,
+              })
+            );
+          } catch {
+            // Ignore closed socket
+          }
+        }
+        pendingFileDiffRef.current = null;
+        setPendingFileDiff(null);
+      }
+      window.skydiveDesktop?.setGhostTarget?.(null).catch(() => {});
+      const doneSteps = (taskPlan?.steps || [])
+        .filter((s) => s.status === "done")
+        .map((s) => s.title);
+      const steerPrompt =
+        doneSteps.length > 0
+          ? `MID-TASK STEERING (keep these completed steps as-is: ${doneSteps.join("; ")}): ${clean}`
+          : `MID-TASK STEERING: ${clean}`;
+      appendOrUpdateTranscript("user", `↪ Steer: ${clean}`);
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && voiceStateRef.current === "live") {
+        try {
+          wsRef.current.send(JSON.stringify({ type: "text", text: steerPrompt }));
+          return;
+        } catch {
+          // Fall through to sendAskQuery
+        }
+      }
+      void sendAskQuery(steerPrompt, { includeScreen: isScreenSharing });
+    },
+    [
+      appendOrUpdateTranscript,
+      isScreenSharing,
+      sendAskQuery,
+      stopPlaybackQueue,
+      taskPlan,
+      updateActivityItem,
+    ]
+  );
+
   const addManualAnnotation = useCallback(
     (ann: Omit<ScreenAnnotation, "id" | "createdAt">) => {
       setAnnotations((prev) => [
-        ...prev.slice(-5),
+        ...prev.slice(-11),
         {
           ...ann,
+          displayId: ann.displayId || activeDisplayIdRef.current,
           id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
           createdAt: Date.now(),
         },
@@ -1923,6 +3089,7 @@ export function useSkydiveSession(
 
   const clearAnnotations = useCallback(() => {
     setAnnotations([]);
+    window.skydiveDesktop?.clearDesktopOverlay?.().catch(() => {});
   }, []);
 
   const clearTranscripts = useCallback(() => {
@@ -1939,6 +3106,34 @@ export function useSkydiveSession(
     window.skydiveDesktop?.clearAuditLog?.().catch(() => {});
   }, []);
 
+  const clearActivityFeed = useCallback(() => {
+    setActivityFeed((prev) =>
+      prev.filter((item) => item.status === "running" || item.status === "awaiting_approval")
+    );
+    setLiveThoughtText("");
+  }, []);
+
+  const runningCount = useMemo(
+    () => activityFeed.filter((item) => item.status === "running").length,
+    [activityFeed]
+  );
+
+  const pendingApprovalCount = useMemo(
+    () =>
+      (pendingAction ? 1 : 0) +
+      queuedApprovalCount +
+      (pendingFileDiff ? 1 : 0),
+    [pendingAction, pendingFileDiff, queuedApprovalCount]
+  );
+
+  const activityPhase: ActivityPhase = useMemo(() => {
+    if (pendingApprovalCount > 0) return "awaiting_approval";
+    if (runningCount > 0) return "running";
+    if (isThinking || isSendingQuery) return "thinking";
+    if (isSpeaking) return "speaking";
+    return "idle";
+  }, [isSendingQuery, isSpeaking, isThinking, pendingApprovalCount, runningCount]);
+
   const dismissError = useCallback(() => {
     setErrorMessage(null);
   }, []);
@@ -1950,6 +3145,7 @@ export function useSkydiveSession(
 
     const tryAutoStart = (source: "boot" | "pointer" | "key" | "move") => {
       if (!settingsRef.current.autoStartMic || manualVoiceStopRef.current) return;
+      if (micPermissionDeniedRef.current && source === "move") return;
       if (inputAudioCtxRef.current?.state === "suspended") {
         inputAudioCtxRef.current.resume().catch(() => {});
       }
@@ -1983,8 +3179,45 @@ export function useSkydiveSession(
     };
   }, [settings.autoStartMic, startVoiceSession]);
 
+  // Gently poll foreground focused app name in Electron so header & per-app profiles stay fresh
+  useEffect(() => {
+    const getInfo = window.skydiveDesktop?.getForegroundWindowInfo;
+    if (!getInfo) return;
+    let cancelled = false;
+    const poll = async () => {
+      if (document.hidden) return;
+      try {
+        const res = await getInfo();
+        if (!cancelled && res && res.ok) {
+          setActiveWindowInfo((prev) => {
+            if (prev && prev.processName === res.processName && prev.title === res.title) {
+              return prev;
+            }
+            return { title: res.title || "", processName: res.processName || "" };
+          });
+        }
+      } catch {
+        // Ignore transient Electron IPC errors
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 3500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
   useEffect(() => {
     return () => {
+      if (haltedBannerTimerRef.current) {
+        window.clearTimeout(haltedBannerTimerRef.current);
+        haltedBannerTimerRef.current = null;
+      }
+      if (fftTimerRef.current !== null) {
+        window.clearInterval(fftTimerRef.current);
+        fftTimerRef.current = null;
+      }
       stopVoiceSession();
       stopScreenShare();
     };
@@ -2008,6 +3241,13 @@ export function useSkydiveSession(
       pendingFileDiff,
       taskPlan,
       godActionLog,
+      activityFeed,
+      activityPhase,
+      liveThoughtText,
+      runningCount,
+      pendingApprovalCount,
+      audioBandsRef,
+      activeWindowInfo,
       screenVideoRef,
       startVoiceSession,
       stopVoiceSession,
@@ -2022,10 +3262,13 @@ export function useSkydiveSession(
       rejectPendingFileDiff,
       runDirectGodTool,
       clearGodActionLog,
+      clearActivityFeed,
+      cancelActivityItem,
       emergencyHalt,
       toggleTaskPlanPause,
       toggleTaskStepStatus,
       clearTaskPlan,
+      steerActiveTask,
       addManualAnnotation,
       removeAnnotation,
       clearAnnotations,
@@ -2033,10 +3276,15 @@ export function useSkydiveSession(
       dismissError,
     }),
     [
+      activeWindowInfo,
+      activityFeed,
+      activityPhase,
       addManualAnnotation,
       annotations,
       approvePendingAction,
       approvePendingFileDiff,
+      cancelActivityItem,
+      clearActivityFeed,
       clearAnnotations,
       clearGodActionLog,
       clearTaskPlan,
@@ -2052,17 +3300,21 @@ export function useSkydiveSession(
       isScreenSharing,
       isSendingQuery,
       isSystemAudioActive,
+      liveThoughtText,
       micLevel,
       pendingAction,
+      pendingApprovalCount,
       pendingFileDiff,
       rejectPendingFileDiff,
       removeAnnotation,
       runDirectGodTool,
+      runningCount,
       screenResolution,
       sendAskQuery,
       setMicMuted,
       startScreenShare,
       startVoiceSession,
+      steerActiveTask,
       stopScreenShare,
       stopVoiceSession,
       taskPlan,

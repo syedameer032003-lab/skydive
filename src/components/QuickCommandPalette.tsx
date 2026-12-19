@@ -1,7 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
+  AppWindow,
+  CalendarClock,
   Clipboard,
   Command,
+  FileSpreadsheet,
+  Keyboard,
+  LayoutGrid,
+  Mail,
   Mic,
   Play,
   ScanText,
@@ -9,30 +16,65 @@ import {
   Sparkles,
   Terminal,
   X,
+  Zap,
 } from "lucide-react";
 import type { ClipboardHistoryItem, VoiceMacro } from "../types/skydive";
 import { matchOfflineCommand, OFFLINE_COMMAND_EXAMPLES } from "../utils/offlineCommands";
+import { matchPlaybookForApp, type AppPlaybookAction } from "../utils/appPlaybooks";
+
+export type QuickToolTarget =
+  | "apps"
+  | "office"
+  | "google"
+  | "god"
+  | "activity"
+  | "hub"
+  | "routines"
+  | "shortcuts"
+  | "transparency";
 
 interface QuickCommandPaletteProps {
   open: boolean;
   onClose: () => void;
+  activeForegroundApp?: { title: string; processName: string } | null;
   voiceMacros: VoiceMacro[];
   clipboardHistory: ClipboardHistoryItem[];
   onRunPrompt: (prompt: string) => void;
   onRunOffline: (commandText: string) => Promise<void>;
+  onRunPlaybookAction: (action: AppPlaybookAction) => void;
+  onOpenTool: (target: QuickToolTarget) => void;
   onRunVoiceMacro: (macro: VoiceMacro) => void;
   onToggleVoice: () => void;
   onCopyClipboardItem: (text: string) => void;
   onOcrActiveWindow: () => void;
 }
 
+const TOOL_ITEMS: Array<{
+  id: QuickToolTarget;
+  label: string;
+  keywords: string;
+  icon: React.ReactNode;
+}> = [
+  { id: "apps", label: "Apps Launcher", keywords: "open launch windows store focus", icon: <LayoutGrid className="h-3.5 w-3.5 text-emerald-300" /> },
+  { id: "office", label: "Office & Files", keywords: "word excel powerpoint outlook explorer", icon: <FileSpreadsheet className="h-3.5 w-3.5 text-cyan-300" /> },
+  { id: "google", label: "Google Workspace", keywords: "gmail calendar drive docs sheets", icon: <Mail className="h-3.5 w-3.5 text-sky-300" /> },
+  { id: "god", label: "God Mode", keywords: "powershell shell terminal admin system", icon: <Zap className="h-3.5 w-3.5 text-amber-300" /> },
+  { id: "activity", label: "Activity Log", keywords: "console runs approvals diff undo", icon: <Activity className="h-3.5 w-3.5 text-emerald-300" /> },
+  { id: "hub", label: "Memory & Hub", keywords: "memory macros permissions clipboard app modes", icon: <AppWindow className="h-3.5 w-3.5 text-violet-300" /> },
+  { id: "routines", label: "Routines", keywords: "schedule morning timer briefing", icon: <CalendarClock className="h-3.5 w-3.5 text-emerald-300" /> },
+  { id: "shortcuts", label: "Shortcuts", keywords: "hotkeys keybinds", icon: <Keyboard className="h-3.5 w-3.5 text-zinc-300" /> },
+];
+
 export const QuickCommandPalette: React.FC<QuickCommandPaletteProps> = ({
   open,
   onClose,
+  activeForegroundApp,
   voiceMacros,
   clipboardHistory,
   onRunPrompt,
   onRunOffline,
+  onRunPlaybookAction,
+  onOpenTool,
   onRunVoiceMacro,
   onToggleVoice,
   onCopyClipboardItem,
@@ -42,13 +84,40 @@ export const QuickCommandPalette: React.FC<QuickCommandPaletteProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (open) {
-      setQuery("");
-      setTimeout(() => inputRef.current?.focus(), 20);
-    }
+    if (!open) return;
+    setQuery("");
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
+    return () => window.clearTimeout(timer);
   }, [open]);
 
   const offlineMatch = useMemo(() => matchOfflineCommand(query), [query]);
+
+  const playbook = useMemo(
+    () => matchPlaybookForApp(activeForegroundApp?.processName, activeForegroundApp?.title),
+    [activeForegroundApp?.processName, activeForegroundApp?.title]
+  );
+
+  const filteredPlaybook = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return playbook.actions;
+    return playbook.actions.filter(
+      (a) =>
+        a.label.toLowerCase().includes(q) ||
+        a.description.toLowerCase().includes(q) ||
+        a.value.toLowerCase().includes(q)
+    );
+  }, [playbook, query]);
+
+  const filteredTools = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return TOOL_ITEMS;
+    return TOOL_ITEMS.filter(
+      (t) =>
+        t.label.toLowerCase().includes(q) ||
+        t.keywords.toLowerCase().includes(q) ||
+        t.id.includes(q)
+    );
+  }, [query]);
 
   const filteredMacros = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -89,15 +158,15 @@ export const QuickCommandPalette: React.FC<QuickCommandPaletteProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 pt-20 px-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 pt-16 px-4 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl overflow-hidden rounded-2xl border border-sky-400/30 bg-zinc-950/95 text-zinc-100 shadow-2xl"
+        className="w-full max-w-xl overflow-hidden rounded-2xl border border-emerald-400/25 bg-[#020c06]/95 text-zinc-100 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2.5 border-b border-white/10 px-4 py-3">
-          <Search className="h-4 w-4 text-sky-300 shrink-0" />
+          <Search className="h-4 w-4 text-emerald-300 shrink-0" />
           <input
             ref={inputRef}
             value={query}
@@ -106,7 +175,7 @@ export const QuickCommandPalette: React.FC<QuickCommandPaletteProps> = ({
               if (e.key === "Escape") onClose();
               else if (e.key === "Enter") submitQuery();
             }}
-            placeholder="Run offline command, voice macro, paste clipboard, or ask Skydive..."
+            placeholder={`Jump to tool, run ${playbook.appName} action, command, or ask Skydive...`}
             className="w-full bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
           />
           <button
@@ -119,18 +188,18 @@ export const QuickCommandPalette: React.FC<QuickCommandPaletteProps> = ({
           </button>
         </div>
 
-        <div className="max-h-[60vh] overflow-y-auto p-2 space-y-2">
+        <div className="max-h-[64vh] overflow-y-auto p-2 space-y-2">
           {query.trim() && (
             <button
               type="button"
               onClick={submitQuery}
-              className="flex w-full items-center justify-between rounded-lg border border-sky-400/30 bg-sky-500/15 px-3 py-2 text-left text-xs text-sky-100 hover:bg-sky-500/25"
+              className="flex w-full items-center justify-between rounded-lg border border-emerald-400/30 bg-emerald-500/15 px-3 py-2 text-left text-xs text-emerald-100 hover:bg-emerald-500/25"
             >
               <span className="flex items-center gap-2 truncate">
                 {offlineMatch ? (
                   <Terminal className="h-3.5 w-3.5 text-emerald-300 shrink-0" />
                 ) : (
-                  <Sparkles className="h-3.5 w-3.5 text-sky-300 shrink-0" />
+                  <Sparkles className="h-3.5 w-3.5 text-emerald-300 shrink-0" />
                 )}
                 <span className="truncate">
                   {offlineMatch
@@ -138,7 +207,7 @@ export const QuickCommandPalette: React.FC<QuickCommandPaletteProps> = ({
                     : `Ask Skydive: "${query.trim()}"`}
                 </span>
               </span>
-              <span className="text-[10px] font-mono text-sky-300 shrink-0 ml-2">Enter</span>
+              <span className="text-[10px] font-mono text-emerald-300 shrink-0 ml-2">Enter</span>
             </button>
           )}
 
@@ -167,6 +236,63 @@ export const QuickCommandPalette: React.FC<QuickCommandPaletteProps> = ({
             </button>
           </div>
 
+          {filteredPlaybook.length > 0 && (
+            <div className="pt-1">
+              <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-emerald-400/80">
+                {playbook.appName} Playbook
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 px-1">
+                {filteredPlaybook.map((act) => (
+                  <button
+                    key={act.id}
+                    type="button"
+                    onClick={() => {
+                      onRunPlaybookAction(act);
+                      onClose();
+                    }}
+                    title={act.description}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-emerald-400/20 bg-emerald-500/10 px-2.5 py-1.5 text-left text-xs text-emerald-50 hover:bg-emerald-500/20"
+                  >
+                    <span className="truncate font-medium">{act.label}</span>
+                    {act.combo ? (
+                      <span className="shrink-0 font-mono text-[9.5px] text-emerald-300/80">
+                        {act.combo}
+                      </span>
+                    ) : (
+                      <span className="shrink-0 text-[9.5px] uppercase text-emerald-300/70">
+                        {act.kind}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {filteredTools.length > 0 && (
+            <div className="pt-1">
+              <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                Switch Tool
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 px-1">
+                {filteredTools.map((tool) => (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    onClick={() => {
+                      onOpenTool(tool.id);
+                      onClose();
+                    }}
+                    className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1.5 text-left text-[11px] text-zinc-200 hover:border-emerald-400/35 hover:bg-emerald-500/10"
+                  >
+                    {tool.icon}
+                    <span className="truncate">{tool.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {filteredMacros.length > 0 && (
             <div className="pt-1">
               <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
@@ -183,7 +309,7 @@ export const QuickCommandPalette: React.FC<QuickCommandPaletteProps> = ({
                   className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs text-zinc-200 hover:bg-white/10"
                 >
                   <span className="flex items-center gap-2 truncate">
-                    <Play className="h-3 w-3 text-sky-300 shrink-0" />
+                    <Play className="h-3 w-3 text-emerald-300 shrink-0" />
                     <span className="truncate font-medium">{macro.name}</span>
                     <span className="truncate text-[10px] text-zinc-500">
                       "{macro.triggerPhrase}"

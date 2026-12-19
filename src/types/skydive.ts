@@ -50,6 +50,7 @@ export type WorkspaceToolName =
 export type ScreenCaptureMode = "auto" | "webrtc" | "snapshot";
 
 export type SkydivePacing = "deliberate" | "balanced" | "fastest";
+export type SkydiveModelSpeed = "turbo" | "balanced" | "deep";
 
 export type DesktopActionType =
   | "move"
@@ -81,12 +82,51 @@ export interface AiCursorEvent {
   accent?: AiCursorAccent;
 }
 
+export type MouseEasingCurve =
+  | "linear"
+  | "ease_in_out"
+  | "cubic"
+  | "bezier_arc"
+  | "quintic";
+
+export interface MouseCalibrationSample {
+  label: string;
+  targetX: number;
+  targetY: number;
+  actualX: number;
+  actualY: number;
+  driftPx: number;
+}
+
+export interface MouseCalibrationResult {
+  ok: boolean;
+  message: string;
+  isWindows?: boolean;
+  dpiScale?: number;
+  maxDriftPx?: number;
+  avgDriftPx?: number;
+  samples?: number;
+  points?: MouseCalibrationSample[];
+  suggestedOffsetX?: number;
+  suggestedOffsetY?: number;
+  measuredAt?: string;
+}
+
 export interface InputIntegrityConfig {
   profile: "fast" | "balanced" | "compatible";
   typingMode: "auto" | "unicode" | "clipboard";
   clipboardThreshold: number;
   restoreClipboard: boolean;
   takeoverThresholdPx: number;
+  smoothInterpolation: boolean;
+  interpolationCurve: MouseEasingCurve;
+  glideSteps: number;
+  glideStepMs: number;
+  glideArcIntensity: number; // 0..100 %
+  precisionSnapPx: number; // 0..8 px
+  settleDelayMs: number; // 0..60 ms
+  calibrationOffsetX: number; // -50..50 px
+  calibrationOffsetY: number; // -50..50 px
 }
 
 export interface InputDiagnosticsSnapshot {
@@ -132,20 +172,23 @@ export interface CustomRule {
 
 export interface ScreenAnnotation {
   id: string;
-  shape: "circle" | "box" | "arrow";
+  shape: "circle" | "box" | "arrow" | "pin" | "callout" | "freehand";
   x: number; // 0..1000 normalized screen space
   y: number; // 0..1000
   width: number; // 0..1000
   height: number; // 0..1000
   label: string;
   color?: "sky" | "amber" | "emerald" | "rose";
+  stepNumber?: number;
+  points?: Array<{ x: number; y: number }>;
+  displayId?: string;
   createdAt: number;
 }
 
 export interface PendingDesktopAction {
   id: string;
   callId: string;
-  actionType: DesktopActionType | GodToolName | WorkspaceToolName;
+  actionType: DesktopActionType | GodToolName | WorkspaceToolName | "clipboardAction";
   summary: string;
   targetDescription: string;
   x?: number; // 0..1000
@@ -164,6 +207,7 @@ export interface PendingDesktopAction {
   godArgs?: Record<string, unknown>;
   workspaceToolName?: WorkspaceToolName;
   workspaceArgs?: Record<string, unknown>;
+  clipboardText?: string;
 }
 
 export interface GodActionLogEntry {
@@ -173,6 +217,51 @@ export interface GodActionLogEntry {
   summary: string;
   ok: boolean;
   output: string;
+}
+
+export type ActivityPhase =
+  | "idle"
+  | "thinking"
+  | "awaiting_approval"
+  | "running"
+  | "speaking";
+
+export type ActivityCategory =
+  | "shell"
+  | "process"
+  | "file"
+  | "desktop"
+  | "clipboard"
+  | "office"
+  | "workspace"
+  | "search"
+  | "ui";
+
+export type ActivityStatus =
+  | "queued"
+  | "awaiting_approval"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface ExecutionActivityItem {
+  id: string;
+  callId?: string;
+  tool: string;
+  category: ActivityCategory;
+  status: ActivityStatus;
+  summary: string;
+  commandOrArgs: string;
+  target?: string;
+  startedAt: number;
+  startedTime: string;
+  endedAt?: number;
+  durationMs?: number;
+  output?: string;
+  stdout?: string;
+  stderr?: string;
+  exitCode?: number;
 }
 
 export interface WindowsProcessInfo {
@@ -410,10 +499,42 @@ export interface FileEngineResponse {
   dryRun?: boolean;
 }
 
+export type CrtPhosphorTheme = "matrix" | "amber" | "bone";
+export type OverlayCorner = "center" | "top-left" | "top-right" | "bottom-left" | "bottom-right";
+
+export interface PerAppPermissionProfile {
+  id: string;
+  appMatch: string;
+  mode: "trusted" | "confirm_all" | "readonly";
+  enabled: boolean;
+}
+
+export interface ControlPermissions {
+  allowMouseKeyboard: boolean;
+  allowShellCommands: boolean;
+  allowFileAccess: boolean;
+  allowProcessControl: boolean;
+  allowClipboardSync: boolean;
+  allowUiAutomation: boolean;
+  allowOfficeControl: boolean;
+  allowSystemPower: boolean;
+  allowWorkspaceControl: boolean;
+  allowWebSearch: boolean;
+  allowDirectAutonomousInput: boolean;
+}
+
 export interface OverlaySettings {
   alwaysOnTop: boolean;
   opacity: number; // 0.15 - 1.0
   backdropBlur: number; // 0 - 32 px
+  matrixDensity: number; // 0.25 - 1.8
+  matrixGlow: number; // 0 - 1.8
+  phosphorTheme: CrtPhosphorTheme;
+  audioReactiveRain: boolean;
+  soundEffectsEnabled: boolean;
+  autoCollapseIdle: boolean;
+  snapCorner: OverlayCorner;
+  toggleActivityShortcut: string;
   acrylicTint: "obsidian" | "slate" | "graphite";
   clickThrough: boolean;
   compactMode: boolean;
@@ -429,6 +550,9 @@ export interface OverlaySettings {
   skydiveMode: SkydiveMode;
   godAutonomy: GodAutonomyLevel;
   pacing: SkydivePacing;
+  modelSpeed?: SkydiveModelSpeed;
+  adaptiveFrameCapture?: boolean;
+  ghostTargetPreview?: boolean;
   requireActionApproval: boolean;
   autoTakeoverOnInput: boolean;
   wakeWordEnabled: boolean;
@@ -444,8 +568,15 @@ export interface OverlaySettings {
   aiCursorEnabled?: boolean;
   aiCursorStyle?: AiCursorStyle;
   aiCursorAccent?: AiCursorAccent;
+  controlPermissions: ControlPermissions;
+  perAppProfiles: PerAppPermissionProfile[];
   customRules: CustomRule[];
   systemInstruction: string;
+}
+
+export interface SearchSource {
+  url: string;
+  title?: string;
 }
 
 export interface TranscriptItem {
@@ -455,6 +586,7 @@ export interface TranscriptItem {
   timestamp: string;
   hasScreenContext?: boolean;
   imagePreviewUrl?: string;
+  sources?: SearchSource[];
 }
 
 export interface DesktopSourceItem {
@@ -558,6 +690,7 @@ export interface SkydiveDesktopBridge {
   getClipboardHistory?: () => Promise<ClipboardHistoryItem[]>;
   clearClipboardHistory?: () => Promise<boolean>;
   setPermissionRules?: (rules: PermissionRule[]) => Promise<boolean>;
+  setControlPermissions?: (perms: ControlPermissions) => Promise<boolean>;
   setTakeoverMonitor: (enabled: boolean) => Promise<boolean>;
   releaseAllInputs?: () => Promise<{ ok: boolean; message: string }>;
   getInputDiagnostics?: () => Promise<InputDiagnosticsSnapshot>;
@@ -567,6 +700,48 @@ export interface SkydiveDesktopBridge {
     style: AiCursorStyle;
     accent: AiCursorAccent;
   }) => Promise<boolean>;
+  setIgnoreMouseDynamic?: (ignore: boolean) => void;
+  fitOverlayBounds?: (opts: {
+    width: number;
+    height: number;
+    expanded?: boolean;
+  }) => void;
+  calibrateMouse?: (opts?: {
+    gridPoints?: 5 | 9;
+    autoApplyOffset?: boolean;
+  }) => Promise<MouseCalibrationResult>;
+  listInstalledApps?: (opts?: { forceRefresh?: boolean }) => Promise<{
+    ok: boolean;
+    isWindows: boolean;
+    apps: Array<{
+      id: string;
+      name: string;
+      category: string;
+      launchTarget: string;
+      running: boolean;
+      installed?: boolean;
+      processHint?: string;
+      source: "catalog" | "startmenu";
+    }>;
+  }>;
+  launchApp?: (opts: {
+    target: string;
+    args?: string;
+    focusIfRunning?: boolean;
+    forceNew?: boolean;
+  }) => Promise<{ ok: boolean; method?: string; message: string }>;
+  setDesktopAnnotations?: (annotations: ScreenAnnotation[]) => Promise<{ ok: boolean; count: number }>;
+  setGhostTarget?: (ghost: {
+    active: boolean;
+    x?: number;
+    y?: number;
+    endX?: number;
+    endY?: number;
+    label?: string;
+    actionType?: string;
+    displayId?: string;
+  } | null) => Promise<{ ok: boolean }>;
+  clearDesktopOverlay?: () => Promise<{ ok: boolean }>;
   onAiCursorEvent?: (callback: (event: AiCursorEvent) => void) => () => void;
   registerShortcuts: (
     shortcutMap: Record<string, string>

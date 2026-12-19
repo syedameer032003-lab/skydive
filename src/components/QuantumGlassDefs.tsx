@@ -127,7 +127,7 @@ export const QuantumGlassDefs: React.FC = () => {
         </defs>
       </svg>
 
-      {/* Deep-Space Quantum Ambient Refraction Layer */}
+      {/* Matrix Phosphor Ambient Refraction Layer */}
       <div className="quantum-ambient-layer" aria-hidden="true">
         <div className="quantum-orb quantum-orb-cyan" />
         <div className="quantum-orb quantum-orb-indigo" />

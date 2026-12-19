@@ -343,7 +343,7 @@ export function GodModePanel({
                   "Open Task Manager"
                 )
               }
-              className="px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-sky-400/50 text-left whitespace-nowrap truncate"
+              className="px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-emerald-400/50 text-left whitespace-nowrap truncate"
             >
               Task Manager
             </button>
@@ -356,7 +356,7 @@ export function GodModePanel({
                   "Open Device Manager"
                 )
               }
-              className="px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-sky-400/50 text-left whitespace-nowrap truncate"
+              className="px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-emerald-400/50 text-left whitespace-nowrap truncate"
             >
               Device Manager
             </button>
@@ -369,7 +369,7 @@ export function GodModePanel({
                   "Open Windows Settings"
                 )
               }
-              className="px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-sky-400/50 text-left whitespace-nowrap truncate"
+              className="px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-emerald-400/50 text-left whitespace-nowrap truncate"
             >
               Windows Settings
             </button>
@@ -382,9 +382,9 @@ export function GodModePanel({
                   "Capture Desktop PNG & Clipboard"
                 )
               }
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-sky-400/50 whitespace-nowrap truncate"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-emerald-400/50 whitespace-nowrap truncate"
             >
-              <Camera className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <Camera className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               Save Screenshot
             </button>
             <button
@@ -396,9 +396,9 @@ export function GodModePanel({
                   "Open Desktop Folder"
                 )
               }
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-sky-400/50 whitespace-nowrap truncate"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-emerald-400/50 whitespace-nowrap truncate"
             >
-              <FolderOpen className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <FolderOpen className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               Open Desktop
             </button>
           </div>
@@ -409,7 +409,7 @@ export function GodModePanel({
             <h2 className="text-sm font-semibold text-slate-100">
               Hardware Audio &amp; Security
             </h2>
-            <Volume2 className="w-4 h-4 text-sky-400" />
+            <Volume2 className="w-4 h-4 text-emerald-400" />
           </div>
           <div className="grid grid-cols-3 gap-2">
             <button
@@ -417,7 +417,7 @@ export function GodModePanel({
               onClick={() =>
                 void triggerTool("systemControl", { action: "volumeMute" }, "Toggle Volume Mute")
               }
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-sky-400/50 whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-emerald-400/50 whitespace-nowrap"
             >
               <VolumeX className="w-3.5 h-3.5" />
               Mute
@@ -427,7 +427,7 @@ export function GodModePanel({
               onClick={() =>
                 void triggerTool("systemControl", { action: "volumeDown" }, "Volume Down")
               }
-              className="px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-sky-400/50 whitespace-nowrap"
+              className="px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-emerald-400/50 whitespace-nowrap"
             >
               Vol -
             </button>
@@ -436,7 +436,7 @@ export function GodModePanel({
               onClick={() =>
                 void triggerTool("systemControl", { action: "volumeUp" }, "Volume Up")
               }
-              className="px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-sky-400/50 whitespace-nowrap"
+              className="px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-emerald-400/50 whitespace-nowrap"
             >
               Vol +
             </button>
@@ -445,7 +445,7 @@ export function GodModePanel({
               onClick={() =>
                 void triggerTool("systemControl", { action: "mediaPrev" }, "Previous Track")
               }
-              className="inline-flex items-center justify-center px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-sky-400/50"
+              className="inline-flex items-center justify-center px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-emerald-400/50"
               aria-label="Previous track"
             >
               <SkipBack className="w-3.5 h-3.5" />
@@ -455,7 +455,7 @@ export function GodModePanel({
               onClick={() =>
                 void triggerTool("systemControl", { action: "mediaPlayPause" }, "Play or Pause Media")
               }
-              className="inline-flex items-center justify-center px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-sky-400/50"
+              className="inline-flex items-center justify-center px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-emerald-400/50"
               aria-label="Play or pause media"
             >
               <Play className="w-3.5 h-3.5" />
@@ -465,7 +465,7 @@ export function GodModePanel({
               onClick={() =>
                 void triggerTool("systemControl", { action: "mediaNext" }, "Next Track")
               }
-              className="inline-flex items-center justify-center px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-sky-400/50"
+              className="inline-flex items-center justify-center px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-emerald-400/50"
               aria-label="Next track"
             >
               <SkipForward className="w-3.5 h-3.5" />
@@ -488,7 +488,7 @@ export function GodModePanel({
             <h2 className="text-sm font-semibold text-slate-100">
               Active Window Tiling
             </h2>
-            <Maximize2 className="w-4 h-4 text-sky-400" />
+            <Maximize2 className="w-4 h-4 text-emerald-400" />
           </div>
           <div className="grid grid-cols-2 gap-2">
             <button
@@ -500,7 +500,7 @@ export function GodModePanel({
                   "Snap Active Window Left"
                 )
               }
-              className="px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-sky-400/50 whitespace-nowrap"
+              className="px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-emerald-400/50 whitespace-nowrap"
             >
               Snap Left Half
             </button>
@@ -513,7 +513,7 @@ export function GodModePanel({
                   "Snap Active Window Right"
                 )
               }
-              className="px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-sky-400/50 whitespace-nowrap"
+              className="px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-emerald-400/50 whitespace-nowrap"
             >
               Snap Right Half
             </button>
@@ -526,7 +526,7 @@ export function GodModePanel({
                   "Maximize Active Window"
                 )
               }
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-sky-400/50 whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-emerald-400/50 whitespace-nowrap"
             >
               <Maximize2 className="w-3.5 h-3.5" />
               Maximize
@@ -540,7 +540,7 @@ export function GodModePanel({
                   "Minimize Active Window"
                 )
               }
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-sky-400/50 whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-emerald-400/50 whitespace-nowrap"
             >
               <Minimize2 className="w-3.5 h-3.5" />
               Minimize
@@ -554,7 +554,7 @@ export function GodModePanel({
                   "Center Active Window"
                 )
               }
-              className="col-span-2 px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-sky-400/50 whitespace-nowrap"
+              className="col-span-2 px-3 py-2 rounded-lg text-xs font-medium bg-[#0B0F17] border border-white/10 text-slate-200 hover:border-emerald-400/50 whitespace-nowrap"
             >
               Center Active Window (75%)
             </button>
@@ -580,7 +580,7 @@ export function GodModePanel({
                   onClick={() => setShellKind(kind)}
                   className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors uppercase ${
                     shellKind === kind
-                      ? "bg-sky-500 text-slate-950"
+                      ? "bg-emerald-500 text-[#021409]"
                       : "text-slate-400 hover:text-slate-200"
                   }`}
                 >
@@ -620,7 +620,7 @@ export function GodModePanel({
                   setShellKind("powershell");
                   setShellCommand(preset.cmd);
                 }}
-                className="px-2.5 py-1 rounded-md bg-[#0B0F17] border border-white/10 text-[11px] text-slate-300 hover:border-sky-400/50 transition-colors whitespace-nowrap"
+                className="px-2.5 py-1 rounded-md bg-[#0B0F17] border border-white/10 text-[11px] text-slate-300 hover:border-emerald-400/50 transition-colors whitespace-nowrap"
               >
                 {preset.label}
               </button>
@@ -648,7 +648,7 @@ export function GodModePanel({
                 value={procFilter}
                 onChange={(e) => setProcFilter(e.target.value)}
                 placeholder="Filter processes..."
-                className="w-40 bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+                className="w-40 bg-[#0B0F17] border border-white/10 rounded-lg px-2.5 py-1 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
               />
               {isElectron && (
                 <button
@@ -719,7 +719,7 @@ export function GodModePanel({
                                   `Focus ${proc.ProcessName}`
                                 )
                               }
-                              className="px-2 py-0.5 rounded bg-white/10 text-[11px] text-slate-200 hover:bg-sky-500 hover:text-slate-950"
+                              className="px-2 py-0.5 rounded bg-white/10 text-[11px] text-slate-200 hover:bg-emerald-500 hover:text-[#021409]"
                             >
                               Focus
                             </button>
@@ -771,7 +771,7 @@ export function GodModePanel({
               <button
                 type="button"
                 onClick={() => void handleScanUiElements()}
-                className="px-3 py-1 rounded-lg text-xs font-medium bg-sky-500 text-slate-950 hover:bg-sky-400"
+                className="px-3 py-1 rounded-lg text-xs font-medium bg-emerald-500 text-[#021409] hover:bg-emerald-400"
               >
                 Scan Active App
               </button>
@@ -788,7 +788,7 @@ export function GodModePanel({
               {uiElements.map((el, idx) => (
                 <div key={`${el.name}-${idx}`} className="py-2 flex items-center justify-between gap-2 text-xs">
                   <div className="min-w-0">
-                    <span className="font-mono text-[10px] text-sky-400 mr-2">{el.controlType}</span>
+                    <span className="font-mono text-[10px] text-emerald-400 mr-2">{el.controlType}</span>
                     <span className="text-slate-200 truncate">{el.name}</span>
                   </div>
                   <button
@@ -800,7 +800,7 @@ export function GodModePanel({
                         `Invoke "${el.name}"`
                       )
                     }
-                    className="px-2 py-0.5 rounded bg-white/10 text-[11px] text-slate-200 hover:bg-sky-500 hover:text-slate-950 shrink-0"
+                    className="px-2 py-0.5 rounded bg-white/10 text-[11px] text-slate-200 hover:bg-emerald-500 hover:text-[#021409] shrink-0"
                   >
                     Click
                   </button>

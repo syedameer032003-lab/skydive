@@ -13,13 +13,17 @@ interface DiffLine {
   text: string;
 }
 
-function computeSimpleDiff(beforeText: string, afterText: string): DiffLine[] {
+function computeSimpleDiff(
+  beforeText: string,
+  afterText: string
+): { lines: DiffLine[]; truncatedLines: number } {
   const beforeLines = beforeText ? beforeText.split(/\r?\n/) : [];
   const afterLines = afterText ? afterText.split(/\r?\n/) : [];
   const maxLen = Math.max(beforeLines.length, afterLines.length);
+  const cap = 240;
   const lines: DiffLine[] = [];
 
-  for (let i = 0; i < Math.min(maxLen, 240); i++) {
+  for (let i = 0; i < Math.min(maxLen, cap); i++) {
     const b = beforeLines[i];
     const a = afterLines[i];
     if (b === a) {
@@ -29,7 +33,7 @@ function computeSimpleDiff(beforeText: string, afterText: string): DiffLine[] {
       if (a !== undefined) lines.push({ type: "add", text: a });
     }
   }
-  return lines;
+  return { lines, truncatedLines: Math.max(0, maxLen - cap) };
 }
 
 export const DiffPreviewModal: React.FC<DiffPreviewModalProps> = ({
@@ -37,8 +41,11 @@ export const DiffPreviewModal: React.FC<DiffPreviewModalProps> = ({
   onApprove,
   onReject,
 }) => {
-  const lines = useMemo(
-    () => (diff ? computeSimpleDiff(diff.beforeContent, diff.afterContent) : []),
+  const { lines, truncatedLines } = useMemo(
+    () =>
+      diff
+        ? computeSimpleDiff(diff.beforeContent, diff.afterContent)
+        : { lines: [], truncatedLines: 0 },
     [diff]
   );
 
@@ -90,6 +97,11 @@ export const DiffPreviewModal: React.FC<DiffPreviewModalProps> = ({
                 <span className="whitespace-pre-wrap break-all">{line.text || " "}</span>
               </div>
             ))
+          )}
+          {truncatedLines > 0 && (
+            <div className="mt-2 rounded-sm border border-amber-400/20 bg-amber-500/10 px-2 py-1 text-amber-200">
+              ... {truncatedLines} more line{truncatedLines === 1 ? "" : "s"} not shown in preview.
+            </div>
           )}
         </div>
 

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Check, Crop, X } from "lucide-react";
 import type { NormalizedCropRect } from "../utils/audio";
 
@@ -25,6 +25,24 @@ export function RegionSnipper({
   const [startPt, setStartPt] = useState<{ x: number; y: number } | null>(null);
   const [box, setBox] = useState<BoxPx | null>(null);
   const [promptText, setPromptText] = useState("");
+  const [videoReady, setVideoReady] = useState(() =>
+    Boolean(videoRef.current && videoRef.current.videoWidth > 0 && videoRef.current.videoHeight > 0)
+  );
+
+  useEffect(() => {
+    const checkReady = () => {
+      const ready = Boolean(
+        videoRef.current && videoRef.current.videoWidth > 0 && videoRef.current.videoHeight > 0
+      );
+      setVideoReady(ready);
+      return ready;
+    };
+    if (checkReady()) return;
+    const timer = window.setInterval(() => {
+      if (checkReady()) window.clearInterval(timer);
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [videoRef]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest("form, button, input")) return;
@@ -107,9 +125,6 @@ export function RegionSnipper({
   };
 
   const hasSelection = Boolean(box && box.w >= 16 && box.h >= 16);
-  const videoReady = Boolean(
-    videoRef.current && videoRef.current.videoWidth > 0 && videoRef.current.videoHeight > 0
-  );
 
   return (
     <div
@@ -121,7 +136,7 @@ export function RegionSnipper({
     >
       {/* Top Instruction Bar */}
       <div className="absolute top-3 left-1/2 -translate-x-1/2 flex items-center gap-3 px-3.5 py-2 rounded-lg bg-[#0B0F17]/95 border border-white/15 text-xs text-slate-200 shadow-lg pointer-events-auto">
-        <Crop className="w-3.5 h-3.5 text-sky-400" />
+        <Crop className="w-3.5 h-3.5 text-emerald-400" />
         <span>Drag over any area of your shared screen to snip and inspect</span>
         <button
           type="button"
@@ -142,9 +157,9 @@ export function RegionSnipper({
             width: `${box.w}px`,
             height: `${box.h}px`,
           }}
-          className="absolute border-2 border-sky-400 bg-sky-400/10 shadow-[0_0_0_9999px_rgba(0,0,0,0.35)] pointer-events-none"
+          className="absolute border-2 border-emerald-400 bg-emerald-400/10 shadow-[0_0_0_9999px_rgba(0,0,0,0.35)] pointer-events-none"
         >
-          <span className="absolute -top-6 left-0 px-1.5 py-0.5 rounded bg-sky-500 text-slate-950 font-mono text-[10px] font-semibold tabular-nums">
+          <span className="absolute -top-6 left-0 px-1.5 py-0.5 rounded bg-emerald-500 text-[#021409] font-mono text-[10px] font-semibold tabular-nums">
             {Math.round(box.w)} × {Math.round(box.h)}
           </span>
         </div>
@@ -158,7 +173,7 @@ export function RegionSnipper({
             left: `${Math.max(12, Math.min(box.x, Math.max(12, (containerRef.current?.clientWidth || 600) - 342)))}px`,
             top: `${Math.max(52, Math.min(box.y + box.h + 10, Math.max(52, (containerRef.current?.clientHeight || 480) - 56)))}px`,
           }}
-          className="absolute w-[330px] max-w-[calc(100%-24px)] flex items-center gap-1.5 p-1.5 rounded-lg bg-[#0B0F17] border border-sky-400/40 shadow-2xl pointer-events-auto"
+          className="absolute w-[330px] max-w-[calc(100%-24px)] flex items-center gap-1.5 p-1.5 rounded-lg bg-[#0B0F17] border border-emerald-400/40 shadow-2xl pointer-events-auto"
         >
           <input
             type="text"
@@ -171,7 +186,7 @@ export function RegionSnipper({
           <button
             type="submit"
             disabled={!videoReady}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-sky-500 text-slate-950 text-xs font-semibold hover:bg-sky-400 disabled:opacity-40 transition-colors"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-emerald-500 text-[#021409] text-xs font-semibold hover:bg-emerald-400 disabled:opacity-40 transition-colors"
           >
             <Check className="w-3.5 h-3.5" />
             Inspect

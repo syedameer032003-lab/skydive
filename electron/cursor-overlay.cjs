@@ -80,6 +80,9 @@ let trail = [];
 let rgb = PALETTES.cyan.rgb;
 let currentStyle = "";
 let currentAccent = "";
+let rafId = 0;
+let lastFrameTs = 0;
+let isActive = false;
 
 function resize() {
   const dpr = window.devicePixelRatio || 1;
@@ -90,28 +93,66 @@ function resize() {
 window.addEventListener("resize", resize);
 resize();
 
+function makeSvgEl(tagName, attrs) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tagName);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      el.setAttribute(k, String(v));
+    }
+  }
+  return el;
+}
+
 function renderGlyph(style, accent) {
   const p = PALETTES[accent] || PALETTES.cyan;
   rgb = p.rgb;
   const col = p.hex;
   tag.style.borderColor = "rgba(" + p.rgb + ",0.6)";
   tag.style.boxShadow = "0 0 12px rgba(" + p.rgb + ",0.35)";
+  const svg = makeSvgEl("svg", { width: "56", height: "56", viewBox: "0 0 56 56", fill: "none" });
+  svg.style.filter = "drop-shadow(0 0 " + (style === "orbital" || !["plasma", "beacon", "prism"].includes(style) ? "10px" : "9px") + " " + col + ")";
   if (style === "plasma") {
-    glyph.innerHTML = '<svg width="56" height="56" viewBox="0 0 56 56" fill="none" style="filter:drop-shadow(0 0 9px ' + col + ')"><path d="M10 8L46 24L30 30L24 46L10 8Z" fill="rgba(4,12,24,0.8)" stroke="' + col + '" stroke-width="2.2" stroke-linejoin="round"/><circle cx="10" cy="8" r="3" fill="#fff"/></svg>';
+    svg.appendChild(makeSvgEl("path", { d: "M10 8L46 24L30 30L24 46L10 8Z", fill: "rgba(4,12,24,0.8)", stroke: col, "stroke-width": "2.2", "stroke-linejoin": "round" }));
+    svg.appendChild(makeSvgEl("circle", { cx: "10", cy: "8", r: "3", fill: "#fff" }));
   } else if (style === "beacon") {
-    glyph.innerHTML = '<svg width="56" height="56" viewBox="0 0 56 56" fill="none" style="filter:drop-shadow(0 0 9px ' + col + ')"><circle cx="28" cy="28" r="21" stroke="' + col + '" stroke-opacity="0.35" stroke-width="1.5"/><circle cx="28" cy="28" r="14" stroke="' + col + '" stroke-width="2" stroke-dasharray="10 6" class="spin"/><line x1="28" y1="3" x2="28" y2="12" stroke="' + col + '" stroke-width="2"/><line x1="28" y1="44" x2="28" y2="53" stroke="' + col + '" stroke-width="2"/><line x1="3" y1="28" x2="12" y2="28" stroke="' + col + '" stroke-width="2"/><line x1="44" y1="28" x2="53" y2="28" stroke="' + col + '" stroke-width="2"/><circle cx="28" cy="28" r="3" fill="#fff"/></svg>';
+    svg.appendChild(makeSvgEl("circle", { cx: "28", cy: "28", r: "21", stroke: col, "stroke-opacity": "0.35", "stroke-width": "1.5" }));
+    svg.appendChild(makeSvgEl("circle", { cx: "28", cy: "28", r: "14", stroke: col, "stroke-width": "2", "stroke-dasharray": "10 6", class: "spin" }));
+    svg.appendChild(makeSvgEl("line", { x1: "28", y1: "3", x2: "28", y2: "12", stroke: col, "stroke-width": "2" }));
+    svg.appendChild(makeSvgEl("line", { x1: "28", y1: "44", x2: "28", y2: "53", stroke: col, "stroke-width": "2" }));
+    svg.appendChild(makeSvgEl("line", { x1: "3", y1: "28", x2: "12", y2: "28", stroke: col, "stroke-width": "2" }));
+    svg.appendChild(makeSvgEl("line", { x1: "44", y1: "28", x2: "53", y2: "28", stroke: col, "stroke-width": "2" }));
+    svg.appendChild(makeSvgEl("circle", { cx: "28", cy: "28", r: "3", fill: "#fff" }));
   } else if (style === "prism") {
-    glyph.innerHTML = '<svg width="56" height="56" viewBox="0 0 56 56" fill="none" style="filter:drop-shadow(0 0 9px ' + col + ')"><g class="spin"><rect x="14" y="14" width="28" height="28" rx="3" transform="rotate(45 28 28)" stroke="' + col + '" stroke-width="1.8" fill="rgba(4,12,24,0.35)"/></g><g class="spin-rev"><rect x="19" y="19" width="18" height="18" rx="2" stroke="#e0f2fe" stroke-opacity="0.85" stroke-width="1.4"/></g><circle cx="28" cy="28" r="3" fill="#fff"/></svg>';
+    const g1 = makeSvgEl("g", { class: "spin" });
+    g1.appendChild(makeSvgEl("rect", { x: "14", y: "14", width: "28", height: "28", rx: "3", transform: "rotate(45 28 28)", stroke: col, "stroke-width": "1.8", fill: "rgba(4,12,24,0.35)" }));
+    const g2 = makeSvgEl("g", { class: "spin-rev" });
+    g2.appendChild(makeSvgEl("rect", { x: "19", y: "19", width: "18", height: "18", rx: "2", stroke: "#e0f2fe", "stroke-opacity": "0.85", "stroke-width": "1.4" }));
+    svg.appendChild(g1);
+    svg.appendChild(g2);
+    svg.appendChild(makeSvgEl("circle", { cx: "28", cy: "28", r: "3", fill: "#fff" }));
   } else {
-    glyph.innerHTML = '<svg width="56" height="56" viewBox="0 0 56 56" fill="none" style="filter:drop-shadow(0 0 10px ' + col + ')"><circle cx="28" cy="28" r="21" stroke="' + col + '" stroke-width="1.8" stroke-dasharray="18 9 6 9" class="spin"/><circle cx="28" cy="28" r="13" stroke="#e0f2fe" stroke-opacity="0.72" stroke-width="1.3" stroke-dasharray="10 12" class="spin-rev"/><path d="M28 22L34 28L28 34L22 28Z" fill="' + col + '" fill-opacity="0.35" stroke="#fff" stroke-width="1.4"/><circle cx="28" cy="28" r="2.5" fill="#fff"/></svg>';
+    svg.appendChild(makeSvgEl("circle", { cx: "28", cy: "28", r: "21", stroke: col, "stroke-width": "1.8", "stroke-dasharray": "18 9 6 9", class: "spin" }));
+    svg.appendChild(makeSvgEl("circle", { cx: "28", cy: "28", r: "13", stroke: "#e0f2fe", "stroke-opacity": "0.72", "stroke-width": "1.3", "stroke-dasharray": "10 12", class: "spin-rev" }));
+    svg.appendChild(makeSvgEl("path", { d: "M28 22L34 28L28 34L22 28Z", fill: col, "fill-opacity": "0.35", stroke: "#fff", "stroke-width": "1.4" }));
+    svg.appendChild(makeSvgEl("circle", { cx: "28", cy: "28", r: "2.5", fill: "#fff" }));
+  }
+  glyph.replaceChildren(svg);
+}
+
+function ensureLoop() {
+  if (!rafId) {
+    lastFrameTs = performance.now();
+    rafId = requestAnimationFrame(loop);
   }
 }
 
 window.__skydiveCursorUpdate = function(ev) {
   if (!ev || !ev.active) {
+    isActive = false;
     reticle.style.opacity = "0";
     return;
   }
+  isActive = true;
   const st = ev.style || "orbital";
   const ac = ev.accent || "cyan";
   if (st !== currentStyle || ac !== currentAccent) {
@@ -137,12 +178,17 @@ window.__skydiveCursorUpdate = function(ev) {
     document.body.appendChild(r);
     setTimeout(() => r.remove(), 540);
   }
+  ensureLoop();
 };
 
-function loop() {
+function loop(now) {
+  rafId = 0;
+  const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameTs) / 1000));
+  lastFrameTs = now;
+  const decay = dt * 2.7; // ~0.37s smooth fade regardless of monitor Hz
   ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
   for (let i = trail.length - 1; i >= 0; i--) {
-    trail[i].life -= 0.045;
+    trail[i].life -= decay;
     if (trail[i].life <= 0) trail.splice(i, 1);
   }
   if (trail.length > 1) {
@@ -159,9 +205,10 @@ function loop() {
       ctx.stroke();
     }
   }
-  requestAnimationFrame(loop);
+  if (isActive || trail.length > 0) {
+    rafId = requestAnimationFrame(loop);
+  }
 }
-loop();
 </script>
 </body>
 </html>`;
@@ -177,6 +224,13 @@ function setAiCursorConfig(cfg) {
 
 function getAiCursorConfig() {
   return { ...currentConfig };
+}
+
+function safeSerializeForScript(obj) {
+  return JSON.stringify(obj)
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029")
+    .replace(/</g, "\\u003c");
 }
 
 function ensureCursorWindow(displayBounds) {
@@ -216,8 +270,9 @@ function ensureCursorWindow(displayBounds) {
     if (pendingCursorEv && cursorWin && !cursorWin.isDestroyed()) {
       const evToFlush = pendingCursorEv;
       pendingCursorEv = null;
+      const serialized = safeSerializeForScript(evToFlush);
       cursorWin.webContents
-        .executeJavaScript(`window.__skydiveCursorUpdate && window.__skydiveCursorUpdate(${JSON.stringify(evToFlush)})`, true)
+        .executeJavaScript(`window.__skydiveCursorUpdate && window.__skydiveCursorUpdate(${serialized})`, true)
         .catch(() => {});
     }
   });
@@ -260,6 +315,11 @@ function emitAiCursorEvent(mainWindow, payload) {
     mainWindow.webContents.send("skydive:ai-cursor-event", full);
   }
 
+  if (!full.active) {
+    hideAiCursor();
+    return;
+  }
+
   if (process.platform === "win32") {
     try {
       const dipPt = toDipPoint(payload);
@@ -276,8 +336,9 @@ function emitAiCursorEvent(mainWindow, payload) {
       };
       if (!win.isVisible()) win.showInactive();
       if (cursorWinReady) {
+        const serialized = safeSerializeForScript(localEv);
         win.webContents
-          .executeJavaScript(`window.__skydiveCursorUpdate && window.__skydiveCursorUpdate(${JSON.stringify(localEv)})`, true)
+          .executeJavaScript(`window.__skydiveCursorUpdate && window.__skydiveCursorUpdate(${serialized})`, true)
           .catch(() => {});
       } else {
         pendingCursorEv = localEv;

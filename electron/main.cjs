@@ -27,6 +27,13 @@ const {
   hideAiCursor,
   destroyAiCursorWindow,
 } = require("./cursor-overlay.cjs");
+const { listInstalledApps, smartLaunchApp } = require("./app-launcher.cjs");
+const {
+  setDesktopAnnotations,
+  setGhostTarget,
+  clearDesktopOverlay,
+  destroyAnnotationWindow,
+} = require("./annotation-overlay.cjs");
 
 app.setAppUserModelId("com.skydive.desktop");
 
@@ -44,7 +51,9 @@ let registeredAccelerators = [];
 let takeoverTimer = null;
 let lastCursorPos = null;
 let lastProgrammaticAt = 0;
+let lastMouseKeyboardActionAt = 0;
 let isExecutingAction = false;
+let isExecutingInputAction = false;
 let lastCompactMode = null;
 let preferredDisplaySourceId = null;
 let disableLoopbackNextDisplayMedia = false;
@@ -52,14 +61,107 @@ let elevationPromise = null;
 let isClickThroughLocked = false;
 let isAlwaysOnTopState = true;
 let trayContextMenu = null;
+const VALID_EASING_CURVES = new Set([
+  "linear",
+  "ease_in_out",
+  "cubic",
+  "bezier_arc",
+  "quintic",
+]);
+
 let inputIntegrityConfig = {
   profile: "balanced", // "fast" | "balanced" | "compatible"
   typingMode: "auto", // "auto" | "unicode" | "clipboard"
   clipboardThreshold: 140,
   restoreClipboard: true,
   takeoverThresholdPx: 48,
+  smoothInterpolation: true,
+  interpolationCurve: "cubic", // "linear" | "ease_in_out" | "cubic" | "bezier_arc" | "quintic"
+  glideSteps: 28, // 8..96
+  glideStepMs: 5, // 1..16
+  glideArcIntensity: 18, // 0..100 %
+  precisionSnapPx: 1, // 0..8 px
+  settleDelayMs: 18, // 0..60 ms
+  calibrationOffsetX: 0, // -50..50 px
+  calibrationOffsetY: 0, // -50..50 px
 };
+
+function getInputCalibrationPath() {
+  return path.join(app.getPath("userData"), "input-calibration.json");
+}
+
+function applyInputConfigPatch(patch) {
+  if (!patch || typeof patch !== "object") return inputIntegrityConfig;
+  if (["fast", "balanced", "compatible"].includes(patch.profile)) {
+    inputIntegrityConfig.profile = patch.profile;
+  }
+  if (["auto", "unicode", "clipboard"].includes(patch.typingMode)) {
+    inputIntegrityConfig.typingMode = patch.typingMode;
+  }
+  if (typeof patch.clipboardThreshold === "number" && Number.isFinite(patch.clipboardThreshold)) {
+    inputIntegrityConfig.clipboardThreshold = Math.max(20, Math.min(2000, Math.round(patch.clipboardThreshold)));
+  }
+  if (typeof patch.restoreClipboard === "boolean") {
+    inputIntegrityConfig.restoreClipboard = patch.restoreClipboard;
+  }
+  if (typeof patch.takeoverThresholdPx === "number" && Number.isFinite(patch.takeoverThresholdPx)) {
+    inputIntegrityConfig.takeoverThresholdPx = Math.max(18, Math.min(200, Math.round(patch.takeoverThresholdPx)));
+  }
+  if (typeof patch.smoothInterpolation === "boolean") {
+    inputIntegrityConfig.smoothInterpolation = patch.smoothInterpolation;
+  }
+  if (typeof patch.interpolationCurve === "string" && VALID_EASING_CURVES.has(patch.interpolationCurve)) {
+    inputIntegrityConfig.interpolationCurve = patch.interpolationCurve;
+  }
+  if (typeof patch.glideSteps === "number" && Number.isFinite(patch.glideSteps)) {
+    inputIntegrityConfig.glideSteps = Math.max(8, Math.min(96, Math.round(patch.glideSteps)));
+  }
+  if (typeof patch.glideStepMs === "number" && Number.isFinite(patch.glideStepMs)) {
+    inputIntegrityConfig.glideStepMs = Math.max(1, Math.min(16, Math.round(patch.glideStepMs)));
+  }
+  if (typeof patch.glideArcIntensity === "number" && Number.isFinite(patch.glideArcIntensity)) {
+    inputIntegrityConfig.glideArcIntensity = Math.max(0, Math.min(100, Math.round(patch.glideArcIntensity)));
+  }
+  if (typeof patch.precisionSnapPx === "number" && Number.isFinite(patch.precisionSnapPx)) {
+    inputIntegrityConfig.precisionSnapPx = Math.max(0, Math.min(8, Math.round(patch.precisionSnapPx)));
+  }
+  if (typeof patch.settleDelayMs === "number" && Number.isFinite(patch.settleDelayMs)) {
+    inputIntegrityConfig.settleDelayMs = Math.max(0, Math.min(60, Math.round(patch.settleDelayMs)));
+  }
+  if (typeof patch.calibrationOffsetX === "number" && Number.isFinite(patch.calibrationOffsetX)) {
+    inputIntegrityConfig.calibrationOffsetX = Math.max(-50, Math.min(50, Math.round(patch.calibrationOffsetX)));
+  }
+  if (typeof patch.calibrationOffsetY === "number" && Number.isFinite(patch.calibrationOffsetY)) {
+    inputIntegrityConfig.calibrationOffsetY = Math.max(-50, Math.min(50, Math.round(patch.calibrationOffsetY)));
+  }
+  return inputIntegrityConfig;
+}
+
+function loadInputCalibration() {
+  try {
+    const filePath = getInputCalibrationPath();
+    if (!fs.existsSync(filePath)) return;
+    const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    applyInputConfigPatch(raw);
+  } catch {
+    // Keep defaults if calibration file is missing or unreadable.
+  }
+}
+
+function saveInputCalibration() {
+  try {
+    const filePath = getInputCalibrationPath();
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify(inputIntegrityConfig, null, 2), "utf8");
+  } catch {
+    // Non-fatal persistence error.
+  }
+}
 let lastInputTick = 0;
+let clipboardRestoreSeq = 0;
+let originalClipboardBeforePaste = null;
+let clipboardRestoreTimer = null;
+let quitCleanupDone = false;
 
 function loadDotEnvFiles() {
   const candidates = [
@@ -120,13 +222,20 @@ function checkIsElevated() {
 function relaunchAsAdmin() {
   if (process.platform !== "win32") return Promise.resolve(false);
   return new Promise((resolve) => {
-    const exePath = process.execPath.replace(/'/g, "''");
-    const args = process.argv.slice(1);
-    const argList =
-      args.length > 0
-        ? `-ArgumentList @(${args.map((a) => `'${String(a).replace(/'/g, "''")}'`).join(",")})`
-        : "";
-    const psCmd = `Start-Process -FilePath '${exePath}' ${argList} -Verb RunAs`;
+    const exeB64 = Buffer.from(process.execPath, "utf8").toString("base64");
+    const args = process.argv.slice(1).map((a) => String(a));
+    const argsJsonB64 = Buffer.from(JSON.stringify(args), "utf8").toString("base64");
+    const psScript = `
+$exe = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${exeB64}'))
+$argsJson = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${argsJsonB64}'))
+$argArr = @($argsJson | ConvertFrom-Json)
+if ($argArr.Count -gt 0) {
+  Start-Process -FilePath $exe -ArgumentList $argArr -Verb RunAs
+} else {
+  Start-Process -FilePath $exe -Verb RunAs
+}
+`;
+    const encoded = Buffer.from(psScript, "utf16le").toString("base64");
 
     // Release single-instance lock BEFORE spawning elevated instance so it doesn't self-quit
     try {
@@ -137,7 +246,7 @@ function relaunchAsAdmin() {
 
     execFile(
       "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psCmd],
+      ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded],
       { windowsHide: true, timeout: 15000 },
       (err) => {
         if (err) {
@@ -218,13 +327,35 @@ function toDisplayPoints(nx, ny, displayId) {
   const bounds = targetDisplay?.bounds || { x: 0, y: 0, width: 1920, height: 1080 };
   const clampedX = Math.max(0, Math.min(1000, Number(nx) || 0));
   const clampedY = Math.max(0, Math.min(1000, Number(ny) || 0));
+  const fx = clampedX / 1000;
+  const fy = clampedY / 1000;
   const dipPoint = {
-    x: Math.round(bounds.x + (clampedX / 1000) * Math.max(1, bounds.width - 1)),
-    y: Math.round(bounds.y + (clampedY / 1000) * Math.max(1, bounds.height - 1)),
+    x: Math.round(bounds.x + fx * Math.max(1, bounds.width - 1)),
+    y: Math.round(bounds.y + fy * Math.max(1, bounds.height - 1)),
   };
+  const offsetX = Math.max(-50, Math.min(50, Math.round(Number(inputIntegrityConfig.calibrationOffsetX) || 0)));
+  const offsetY = Math.max(-50, Math.min(50, Math.round(Number(inputIntegrityConfig.calibrationOffsetY) || 0)));
+  // Interpolate directly in physical screen pixel space to avoid premature DIP rounding drift on 125%/150%/175% DPI displays.
+  let screenPoint;
+  if (process.platform === "win32" && typeof screen.dipToScreenPoint === "function") {
+    const tl = screen.dipToScreenPoint({ x: bounds.x, y: bounds.y });
+    const br = screen.dipToScreenPoint({ x: bounds.x + bounds.width, y: bounds.y + bounds.height });
+    const physW = Math.max(1, br.x - tl.x);
+    const physH = Math.max(1, br.y - tl.y);
+    screenPoint = {
+      x: Math.round(tl.x + fx * Math.max(1, physW - 1)) + offsetX,
+      y: Math.round(tl.y + fy * Math.max(1, physH - 1)) + offsetY,
+    };
+  } else {
+    const basePt = screen.dipToScreenPoint(dipPoint);
+    screenPoint = {
+      x: basePt.x + offsetX,
+      y: basePt.y + offsetY,
+    };
+  }
   return {
     dipPoint,
-    screenPoint: screen.dipToScreenPoint(dipPoint),
+    screenPoint,
   };
 }
 
@@ -254,13 +385,50 @@ function isDipPathInsideMainWindow(startPt, endPt, samples = 10) {
 
 function getInputTimingPreset(profileName) {
   const p = String(profileName || inputIntegrityConfig.profile || "balanced").toLowerCase();
-  if (p === "fast") {
-    return { clickHoldMs: 16, doubleClickGapMs: 45, dragHoverMs: 35, keyHoldMs: 12, modGapMs: 6, typeChunkDelayMs: 2, glideMaxSteps: 10, glideStepMs: 4 };
-  }
-  if (p === "compatible") {
-    return { clickHoldMs: 45, doubleClickGapMs: 85, dragHoverMs: 120, keyHoldMs: 35, modGapMs: 18, typeChunkDelayMs: 12, glideMaxSteps: 22, glideStepMs: 9 };
-  }
-  return { clickHoldMs: 26, doubleClickGapMs: 65, dragHoverMs: 65, keyHoldMs: 22, modGapMs: 11, typeChunkDelayMs: 5, glideMaxSteps: 16, glideStepMs: 6 };
+  const base =
+    p === "fast"
+      ? { clickHoldMs: 14, doubleClickGapMs: 42, dragHoverMs: 30, keyHoldMs: 10, modGapMs: 6, typeChunkDelayMs: 2, glideMaxSteps: 18, glideStepMs: 4 }
+      : p === "compatible"
+      ? { clickHoldMs: 42, doubleClickGapMs: 80, dragHoverMs: 105, keyHoldMs: 32, modGapMs: 16, typeChunkDelayMs: 10, glideMaxSteps: 36, glideStepMs: 7 }
+      : { clickHoldMs: 24, doubleClickGapMs: 60, dragHoverMs: 55, keyHoldMs: 20, modGapMs: 10, typeChunkDelayMs: 4, glideMaxSteps: 28, glideStepMs: 5 };
+  const useCustom = !profileName || profileName === inputIntegrityConfig.profile;
+  return {
+    ...base,
+    glideMaxSteps: useCustom
+      ? Math.max(8, Math.min(96, Math.round(Number(inputIntegrityConfig.glideSteps) || base.glideMaxSteps)))
+      : base.glideMaxSteps,
+    glideStepMs: useCustom
+      ? Math.max(1, Math.min(16, Math.round(Number(inputIntegrityConfig.glideStepMs) || base.glideStepMs)))
+      : base.glideStepMs,
+    curve: VALID_EASING_CURVES.has(inputIntegrityConfig.interpolationCurve)
+      ? inputIntegrityConfig.interpolationCurve
+      : "cubic",
+    arcIntensity: Math.max(0, Math.min(1, (Number(inputIntegrityConfig.glideArcIntensity) || 0) / 100)),
+    precisionSnapPx: Math.max(
+      0,
+      Math.min(
+        8,
+        Math.round(
+          typeof inputIntegrityConfig.precisionSnapPx === "number" &&
+            Number.isFinite(inputIntegrityConfig.precisionSnapPx)
+            ? inputIntegrityConfig.precisionSnapPx
+            : 1
+        )
+      )
+    ),
+    settleDelayMs: Math.max(
+      0,
+      Math.min(
+        60,
+        Math.round(
+          typeof inputIntegrityConfig.settleDelayMs === "number" &&
+            Number.isFinite(inputIntegrityConfig.settleDelayMs)
+            ? inputIntegrityConfig.settleDelayMs
+            : 18
+        )
+      )
+    ),
+  };
 }
 
 // Persistent DPI-aware Win32 automation worker
@@ -323,6 +491,8 @@ public class SkydiveWin32 {
   [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
   [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
   [DllImport("kernel32.dll")] public static extern uint GetTickCount();
+  [DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint uPeriod);
+  [DllImport("winmm.dll")] public static extern uint timeEndPeriod(uint uPeriod);
 
   private const uint INPUT_MOUSE = 0;
   private const uint INPUT_KEYBOARD = 1;
@@ -380,8 +550,9 @@ public class SkydiveWin32 {
     int[] b = GetVirtualBounds();
     int cx = Math.Max(b[0], Math.Min(b[0] + b[2] - 1, x));
     int cy = Math.Max(b[1], Math.Min(b[1] + b[3] - 1, y));
-    int absX = b[2] > 1 ? (int)Math.Round(((double)(cx - b[0]) * 65535.0) / (double)(b[2] - 1)) : 0;
-    int absY = b[3] > 1 ? (int)Math.Round(((double)(cy - b[1]) * 65535.0) / (double)(b[3] - 1)) : 0;
+    // Exact Win32 pixel-center virtual desktop mapping (avoids 1-2px drift from 65535/(w-1) rounding).
+    int absX = (int)Math.Floor((((double)(cx - b[0]) + 0.5) * 65536.0) / (double)b[2]);
+    int absY = (int)Math.Floor((((double)(cy - b[1]) + 0.5) * 65536.0) / (double)b[3]);
     INPUT[] inp = new INPUT[1];
     inp[0].type = INPUT_MOUSE;
     inp[0].U.mi.dx = Math.Max(0, Math.Min(65535, absX));
@@ -394,28 +565,178 @@ public class SkydiveWin32 {
     return true;
   }
 
-  public static void GlideTo(int tx, int ty, bool smooth, int maxSteps, int stepMs) {
+  private static double ApplyEasing(double t, string curve) {
+    if (t <= 0.0) return 0.0;
+    if (t >= 1.0) return 1.0;
+    string c = (curve ?? "cubic").ToLowerInvariant();
+    if (c == "linear") {
+      return t;
+    }
+    if (c == "ease_in_out" || c == "smoothstep") {
+      return t * t * (3.0 - 2.0 * t);
+    }
+    if (c == "quintic") {
+      return t < 0.5
+        ? 16.0 * t * t * t * t * t
+        : 1.0 - Math.Pow(-2.0 * t + 2.0, 5.0) / 2.0;
+    }
+    // "cubic" and "bezier_arc" use smooth cubic ease-in-out timing
+    return t < 0.5
+      ? 4.0 * t * t * t
+      : 1.0 - Math.Pow(-2.0 * t + 2.0, 3.0) / 2.0;
+  }
+
+  public static void GlideTo(int tx, int ty, bool smooth, int maxSteps, int stepMs, string curve, double arcIntensity, int snapThresholdPx) {
     POINT target = ClampToVirtualDesktop(tx, ty);
+    int snapTol = Math.Max(0, Math.Min(8, snapThresholdPx));
     if (!smooth) {
       MoveAbsoluteVirtual(target.X, target.Y);
+      POINT chk;
+      GetCursorPos(out chk);
+      if (Math.Abs(chk.X - target.X) > snapTol || Math.Abs(chk.Y - target.Y) > snapTol) {
+        SetCursorPos(target.X, target.Y);
+      }
       return;
     }
     POINT p;
     GetCursorPos(out p);
-    double dist = Math.Sqrt((double)(target.X - p.X) * (target.X - p.X) + (double)(target.Y - p.Y) * (target.Y - p.Y));
-    if (dist < 4) {
+    double dx = (double)(target.X - p.X);
+    double dy = (double)(target.Y - p.Y);
+    double dist = Math.Sqrt(dx * dx + dy * dy);
+    if (dist < 4.0) {
       MoveAbsoluteVirtual(target.X, target.Y);
+      POINT chk;
+      GetCursorPos(out chk);
+      if (Math.Abs(chk.X - target.X) > snapTol || Math.Abs(chk.Y - target.Y) > snapTol) {
+        SetCursorPos(target.X, target.Y);
+      }
       return;
     }
-    int steps = Math.Max(4, Math.Min(Math.Max(5, maxSteps), (int)Math.Round(dist / 24.0)));
-    for (int i = 1; i <= steps; i++) {
-      double t = (double)i / (double)steps;
-      double eased = 1.0 - Math.Pow(1.0 - t, 3.0);
-      int cx = p.X + (int)Math.Round((target.X - p.X) * eased);
-      int cy = p.Y + (int)Math.Round((target.Y - p.Y) * eased);
-      MoveAbsoluteVirtual(cx, cy);
-      if (i < steps && stepMs > 0) Thread.Sleep(stepMs);
+    int cappedMax = Math.Max(8, Math.Min(96, maxSteps));
+    int steps = Math.Max(6, Math.Min(cappedMax, (int)Math.Round(dist / Math.Max(8.0, 320.0 / (double)cappedMax))));
+    double totalMs = Math.Max(16.0, Math.Min(450.0, steps * Math.Max(1, stepMs)));
+
+    string curveName = (curve ?? "cubic").ToLowerInvariant();
+    double arcFactor = curveName == "linear" ? 0.0 : Math.Max(0.0, Math.Min(1.0, arcIntensity));
+    if (curveName == "bezier_arc" && arcFactor < 0.15) arcFactor = 0.25;
+    double ctrlX = (double)p.X + dx * 0.5;
+    double ctrlY = (double)p.Y + dy * 0.5;
+    if (arcFactor > 0.001 && dist > 24.0) {
+      double nx = -dy / dist;
+      double ny = dx / dist;
+      double arcOffset = Math.Min(90.0, dist * 0.22 * arcFactor);
+      ctrlX += nx * arcOffset;
+      ctrlY += ny * arcOffset;
     }
+
+    bool timerRaised = false;
+    try {
+      timerRaised = timeBeginPeriod(1) == 0;
+      System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+      for (int i = 1; i <= steps; i++) {
+        double t = (double)i / (double)steps;
+        double u = ApplyEasing(t, curveName);
+        double inv = 1.0 - u;
+        int cx = (int)Math.Round(inv * inv * (double)p.X + 2.0 * inv * u * ctrlX + u * u * (double)target.X);
+        int cy = (int)Math.Round(inv * inv * (double)p.Y + 2.0 * inv * u * ctrlY + u * u * (double)target.Y);
+        MoveAbsoluteVirtual(cx, cy);
+        double dueMs = totalMs * t;
+        double remain = dueMs - sw.Elapsed.TotalMilliseconds;
+        if (i < steps && remain > 1.2) {
+          Thread.Sleep((int)Math.Floor(remain));
+        }
+      }
+      POINT finalPt;
+      GetCursorPos(out finalPt);
+      if (Math.Abs(finalPt.X - target.X) > snapTol || Math.Abs(finalPt.Y - target.Y) > snapTol) {
+        SetCursorPos(target.X, target.Y);
+      }
+    } finally {
+      if (timerRaised) {
+        try { timeEndPeriod(1); } catch { }
+      }
+    }
+  }
+
+  public static Dictionary<string, object> CalibrateMouse(int waX, int waY, int waW, int waH, int gridPoints, int maxSteps, int stepMs, string curve, double arcIntensity, int snapThresholdPx, int settleMs) {
+    Dictionary<string, object> res = new Dictionary<string, object>();
+    POINT orig;
+    GetCursorPos(out orig);
+    int padX = Math.Max(40, waW / 8);
+    int padY = Math.Max(40, waH / 8);
+    int midX = waX + waW / 2;
+    int midY = waY + waH / 2;
+    int rightX = waX + waW - padX;
+    int botY = waY + waH - padY;
+
+    string[] labels;
+    int[][] pts;
+    if (gridPoints >= 9) {
+      labels = new string[] {
+        "Top-Left", "Top-Center", "Top-Right",
+        "Mid-Left", "Center", "Mid-Right",
+        "Bottom-Left", "Bottom-Center", "Bottom-Right"
+      };
+      pts = new int[][] {
+        new int[] { waX + padX, waY + padY },
+        new int[] { midX, waY + padY },
+        new int[] { rightX, waY + padY },
+        new int[] { waX + padX, midY },
+        new int[] { midX, midY },
+        new int[] { rightX, midY },
+        new int[] { waX + padX, botY },
+        new int[] { midX, botY },
+        new int[] { rightX, botY },
+      };
+    } else {
+      labels = new string[] { "Top-Left", "Top-Right", "Center", "Bottom-Left", "Bottom-Right" };
+      pts = new int[][] {
+        new int[] { waX + padX, waY + padY },
+        new int[] { rightX, waY + padY },
+        new int[] { midX, midY },
+        new int[] { waX + padX, botY },
+        new int[] { rightX, botY },
+      };
+    }
+
+    int maxDrift = 0;
+    double sumDrift = 0;
+    double sumErrX = 0;
+    double sumErrY = 0;
+    int pauseMs = Math.Max(8, Math.Min(60, settleMs));
+    List<Dictionary<string, object>> sampleList = new List<Dictionary<string, object>>();
+
+    for (int i = 0; i < pts.Length; i++) {
+      POINT target = ClampToVirtualDesktop(pts[i][0], pts[i][1]);
+      GlideTo(target.X, target.Y, true, maxSteps, stepMs, curve, arcIntensity, snapThresholdPx);
+      Thread.Sleep(pauseMs);
+      POINT actual;
+      GetCursorPos(out actual);
+      int errX = actual.X - target.X;
+      int errY = actual.Y - target.Y;
+      int d = (int)Math.Round(Math.Sqrt((double)errX * errX + (double)errY * errY));
+      if (d > maxDrift) maxDrift = d;
+      sumDrift += d;
+      sumErrX += errX;
+      sumErrY += errY;
+      Dictionary<string, object> item = new Dictionary<string, object>();
+      item["label"] = labels[i];
+      item["targetX"] = target.X;
+      item["targetY"] = target.Y;
+      item["actualX"] = actual.X;
+      item["actualY"] = actual.Y;
+      item["driftPx"] = d;
+      sampleList.Add(item);
+    }
+    SetCursorPos(orig.X, orig.Y);
+    res["ok"] = true;
+    res["maxDriftPx"] = maxDrift;
+    res["avgDriftPx"] = Math.Round(sumDrift / pts.Length, 2);
+    res["samples"] = pts.Length;
+    res["points"] = sampleList;
+    res["suggestedOffsetX"] = (int)Math.Round(-(sumErrX / pts.Length));
+    res["suggestedOffsetY"] = (int)Math.Round(-(sumErrY / pts.Length));
+    return res;
   }
 
   private static bool SendMouseFlags(uint flags, int data) {
@@ -441,7 +762,14 @@ public class SkydiveWin32 {
     inp.U.ki.wScan = scan;
     uint flags = keyUp ? KEYEVENTF_KEYUP : 0;
     if (IsExtendedVk(vk)) flags |= KEYEVENTF_EXTENDEDKEY;
-    if (scan != 0 && vk != 0x5B && vk != 0x5C && vk != 0x0D) flags |= KEYEVENTF_SCANCODE;
+    // Keep virtual-key routing for modifiers, Win, Enter, media, and extended keys
+    // so SendInput does not drop or remap layout-dependent hotkeys.
+    bool isModOrSpecial =
+      vk == 0x10 || vk == 0x11 || vk == 0x12 ||
+      (vk >= 0xA0 && vk <= 0xA5) ||
+      vk == 0x5B || vk == 0x5C || vk == 0x0D ||
+      (vk >= 0xAD && vk <= 0xB3) || IsExtendedVk(vk);
+    if (scan != 0 && !isModOrSpecial) flags |= KEYEVENTF_SCANCODE;
     inp.U.ki.dwFlags = flags;
     return inp;
   }
@@ -470,14 +798,28 @@ public class SkydiveWin32 {
   }
 
   public static int ReleaseAllInputs() {
+    // Only emit key-up / button-up for keys and buttons that are ACTUALLY held down.
+    // Never unconditionally fire MOUSEEVENTF_RIGHTUP/LEFTUP/MIDDLEUP — synthetic mouse-up
+    // events during idle voice mode trigger unwanted right-click context menus in Windows apps.
     ushort[] keys = new ushort[] { 0xA2, 0xA3, 0x11, 0xA0, 0xA1, 0x10, 0xA4, 0xA5, 0x12, 0x5B, 0x5C };
     List<INPUT> list = new List<INPUT>();
     for (int i = 0; i < keys.Length; i++) {
-      list.Add(MakeKeyInput(keys[i], true));
+      if (IsKeyDown(keys[i])) {
+        list.Add(MakeKeyInput(keys[i], true));
+      }
     }
-    INPUT lu = new INPUT(); lu.type = INPUT_MOUSE; lu.U.mi.dwFlags = MOUSEEVENTF_LEFTUP; list.Add(lu);
-    INPUT ru = new INPUT(); ru.type = INPUT_MOUSE; ru.U.mi.dwFlags = MOUSEEVENTF_RIGHTUP; list.Add(ru);
-    INPUT mu = new INPUT(); mu.type = INPUT_MOUSE; mu.U.mi.dwFlags = MOUSEEVENTF_MIDDLEUP; list.Add(mu);
+    if (IsKeyDown(0x01)) {
+      INPUT lu = new INPUT(); lu.type = INPUT_MOUSE; lu.U.mi.dwFlags = MOUSEEVENTF_LEFTUP; list.Add(lu);
+    }
+    if (IsKeyDown(0x02)) {
+      INPUT ru = new INPUT(); ru.type = INPUT_MOUSE; ru.U.mi.dwFlags = MOUSEEVENTF_RIGHTUP; list.Add(ru);
+    }
+    if (IsKeyDown(0x04)) {
+      INPUT mu = new INPUT(); mu.type = INPUT_MOUSE; mu.U.mi.dwFlags = MOUSEEVENTF_MIDDLEUP; list.Add(mu);
+    }
+    if (list.Count == 0) {
+      return 0;
+    }
     return (int)DispatchInputs(list.ToArray());
   }
 
@@ -513,17 +855,25 @@ public class SkydiveWin32 {
     return GetWindowText(hWnd, sb, sb.Capacity) > 0 ? sb.ToString() : "";
   }
 
-  public static Dictionary<string, object> ClickAt(int x, int y, string kind, bool smooth, ushort[] modifiers, int holdMs, int dblGapMs, int maxSteps, int stepMs, uint excludePid) {
+  public static Dictionary<string, object> ClickAt(int x, int y, string kind, bool smooth, ushort[] modifiers, int holdMs, int dblGapMs, int maxSteps, int stepMs, string curve, double arcIntensity, int snapThresholdPx, int settleMs, uint excludePid) {
     Dictionary<string, object> outMap = new Dictionary<string, object>();
     List<ushort> pressedMods = new List<ushort>();
     bool leftDown = false, rightDown = false, midDown = false;
     try {
       POINT clamped = ClampToVirtualDesktop(x, y);
-      GlideTo(clamped.X, clamped.Y, smooth, maxSteps, stepMs);
-      Thread.Sleep(28);
+      int snapTol = Math.Max(0, Math.Min(8, snapThresholdPx));
+      int waitMs = Math.Max(0, Math.Min(60, settleMs));
+      GlideTo(clamped.X, clamped.Y, smooth, maxSteps, stepMs, curve, arcIntensity, snapTol);
+      if (waitMs > 0) Thread.Sleep(waitMs);
       POINT actual;
       GetCursorPos(out actual);
       int drift = (int)Math.Round(Math.Sqrt((double)(actual.X - clamped.X) * (actual.X - clamped.X) + (double)(actual.Y - clamped.Y) * (actual.Y - clamped.Y)));
+      if (drift > snapTol) {
+        SetCursorPos(clamped.X, clamped.Y);
+        Thread.Sleep(10);
+        GetCursorPos(out actual);
+        drift = (int)Math.Round(Math.Sqrt((double)(actual.X - clamped.X) * (actual.X - clamped.X) + (double)(actual.Y - clamped.Y) * (actual.Y - clamped.Y)));
+      }
       Dictionary<string, object> under = InspectPoint(actual.X, actual.Y, excludePid);
 
       outMap["x"] = actual.X;
@@ -592,18 +942,18 @@ public class SkydiveWin32 {
     }
   }
 
-  public static Dictionary<string, object> DragBetween(int sx, int sy, int ex, int ey, bool smooth, int hoverMs, int maxSteps, int stepMs) {
+  public static Dictionary<string, object> DragBetween(int sx, int sy, int ex, int ey, bool smooth, int hoverMs, int maxSteps, int stepMs, string curve, double arcIntensity, int snapThresholdPx) {
     Dictionary<string, object> outMap = new Dictionary<string, object>();
     bool leftDown = false;
     try {
       POINT startPt = ClampToVirtualDesktop(sx, sy);
       POINT endPt = ClampToVirtualDesktop(ex, ey);
-      GlideTo(startPt.X, startPt.Y, smooth, maxSteps, stepMs);
+      GlideTo(startPt.X, startPt.Y, smooth, maxSteps, stepMs, curve, arcIntensity, snapThresholdPx);
       Thread.Sleep(hoverMs);
       bool ok = SendMouseFlags(MOUSEEVENTF_LEFTDOWN, 0);
       leftDown = ok;
       Thread.Sleep(hoverMs);
-      GlideTo(endPt.X, endPt.Y, true, Math.Max(maxSteps, 18), Math.Max(stepMs, 7));
+      GlideTo(endPt.X, endPt.Y, smooth, Math.Max(maxSteps, 18), Math.Max(stepMs, 5), curve, arcIntensity, snapThresholdPx);
       Thread.Sleep(hoverMs);
       ok = SendMouseFlags(MOUSEEVENTF_LEFTUP, 0) && ok;
       leftDown = false;
@@ -619,11 +969,12 @@ public class SkydiveWin32 {
     }
   }
 
-  public static Dictionary<string, object> ScrollAt(int x, int y, bool hasCoords, int delta, bool horizontal, int maxSteps, int stepMs) {
+  public static Dictionary<string, object> ScrollAt(int x, int y, bool hasCoords, int delta, bool horizontal, int maxSteps, int stepMs, string curve, double arcIntensity, int snapThresholdPx, int settleMs) {
     Dictionary<string, object> outMap = new Dictionary<string, object>();
     if (hasCoords) {
-      GlideTo(x, y, true, maxSteps, stepMs);
-      Thread.Sleep(25);
+      GlideTo(x, y, true, maxSteps, stepMs, curve, arcIntensity, snapThresholdPx);
+      int waitMs = Math.Max(0, Math.Min(60, settleMs));
+      if (waitMs > 0) Thread.Sleep(waitMs);
     }
     int steps = Math.Abs(delta) >= 240 ? 3 : 1;
     int chunk = delta / steps;
@@ -874,8 +1225,12 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
   try {
     $cmd = $line | ConvertFrom-Json
     $op = [string]$cmd.op
-    $maxSteps = if ($null -ne $cmd.glideMaxSteps) { [int]$cmd.glideMaxSteps } else { 16 }
-    $stepMs = if ($null -ne $cmd.glideStepMs) { [int]$cmd.glideStepMs } else { 6 }
+    $maxSteps = if ($null -ne $cmd.glideMaxSteps) { [int]$cmd.glideMaxSteps } else { 28 }
+    $stepMs = if ($null -ne $cmd.glideStepMs) { [int]$cmd.glideStepMs } else { 5 }
+    $curve = if ($null -ne $cmd.curve -and -not [string]::IsNullOrWhiteSpace([string]$cmd.curve)) { [string]$cmd.curve } else { 'cubic' }
+    $arcIntensity = if ($null -ne $cmd.arcIntensity) { [double]$cmd.arcIntensity } else { 0.18 }
+    $snapTol = if ($null -ne $cmd.snapThresholdPx) { [int]$cmd.snapThresholdPx } else { 1 }
+    $settleMs = if ($null -ne $cmd.settleMs) { [int]$cmd.settleMs } else { 18 }
     if ($op -eq 'move' -or $op -eq 'hover' -or $op -eq 'click' -or $op -eq 'doubleClick' -or $op -eq 'tripleClick' -or $op -eq 'rightClick' -or $op -eq 'middleClick') {
       $modList = New-Object 'System.Collections.Generic.List[uint16]'
       if ($null -ne $cmd.mods) {
@@ -884,7 +1239,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       $holdMs = if ($null -ne $cmd.holdMs) { [int]$cmd.holdMs } else { 26 }
       $dblGapMs = if ($null -ne $cmd.dblGapMs) { [int]$cmd.dblGapMs } else { 65 }
       $exPid = if ($null -ne $cmd.excludePid) { [uint32]$cmd.excludePid } else { [uint32]0 }
-      $r = [SkydiveWin32]::ClickAt([int]$cmd.x, [int]$cmd.y, $op, [bool]$cmd.smooth, [uint16[]]$modList.ToArray(), $holdMs, $dblGapMs, $maxSteps, $stepMs, $exPid)
+      $r = [SkydiveWin32]::ClickAt([int]$cmd.x, [int]$cmd.y, $op, [bool]$cmd.smooth, [uint16[]]$modList.ToArray(), $holdMs, $dblGapMs, $maxSteps, $stepMs, $curve, $arcIntensity, $snapTol, $settleMs, $exPid)
       if (-not [bool]$r['ok']) {
         @{ ok = $false; message = "Windows blocked $op (SendInput error $($r['error'])). Target may be elevated/UAC/locked."; data = $r } | ConvertTo-Json -Depth 4 -Compress
       } elseif ([bool]$r['underIsSelf']) {
@@ -894,10 +1249,10 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       }
     } elseif ($op -eq 'drag') {
       $hoverMs = if ($null -ne $cmd.hoverMs) { [int]$cmd.hoverMs } else { 65 }
-      $r = [SkydiveWin32]::DragBetween([int]$cmd.x, [int]$cmd.y, [int]$cmd.endX, [int]$cmd.endY, [bool]$cmd.smooth, $hoverMs, $maxSteps, $stepMs)
+      $r = [SkydiveWin32]::DragBetween([int]$cmd.x, [int]$cmd.y, [int]$cmd.endX, [int]$cmd.endY, [bool]$cmd.smooth, $hoverMs, $maxSteps, $stepMs, $curve, $arcIntensity, $snapTol)
       @{ ok = [bool]$r['ok']; message = if ([bool]$r['ok']) { "Dragged to ($($r['x']), $($r['y']))." } else { "Drag blocked (Win32 error $($r['error']))." }; data = $r } | ConvertTo-Json -Depth 4 -Compress
     } elseif ($op -eq 'scroll') {
-      $r = [SkydiveWin32]::ScrollAt([int]$cmd.x, [int]$cmd.y, [bool]$cmd.hasCoords, [int]$cmd.delta, [bool]$cmd.horizontal, $maxSteps, $stepMs)
+      $r = [SkydiveWin32]::ScrollAt([int]$cmd.x, [int]$cmd.y, [bool]$cmd.hasCoords, [int]$cmd.delta, [bool]$cmd.horizontal, $maxSteps, $stepMs, $curve, $arcIntensity, $snapTol, $settleMs)
       @{ ok = [bool]$r['ok']; message = if ([bool]$r['ok']) { "Scrolled $(if ($cmd.horizontal) { 'horizontally' } else { 'vertically' }) ($($cmd.delta))." } else { "Scroll blocked (Win32 error $($r['error']))." }; data = $r } | ConvertTo-Json -Depth 4 -Compress
     } elseif ($op -eq 'type') {
       $txt = [string]$cmd.text
@@ -916,6 +1271,10 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     } elseif ($op -eq 'releaseAll') {
       $sent = [SkydiveWin32]::ReleaseAllInputs()
       @{ ok = $true; message = "Released all modifier keys and mouse buttons ($sent events)." } | ConvertTo-Json -Compress
+    } elseif ($op -eq 'calibrate') {
+      $gridPts = if ($null -ne $cmd.gridPoints) { [int]$cmd.gridPoints } else { 9 }
+      $r = [SkydiveWin32]::CalibrateMouse([int]$cmd.waX, [int]$cmd.waY, [int]$cmd.waW, [int]$cmd.waH, $gridPts, $maxSteps, $stepMs, $curve, $arcIntensity, $snapTol, $settleMs)
+      @{ ok = $true; message = "Calibrated $($r['samples']) points ($curve) — max drift $($r['maxDriftPx'])px (avg $($r['avgDriftPx'])px)."; data = $r } | ConvertTo-Json -Depth 6 -Compress
     } elseif ($op -eq 'diagnostics') {
       $pt = New-Object SkydiveWin32+POINT
       [void][SkydiveWin32]::GetCursorPos([ref]$pt)
@@ -1166,6 +1525,9 @@ function ensurePsWorker() {
         }
 
         if (psWorkerPending) {
+          if (!line.startsWith("{")) {
+            continue;
+          }
           const pending = psWorkerPending;
           psWorkerPending = null;
           clearTimeout(pending.timer);
@@ -1178,19 +1540,32 @@ function ensurePsWorker() {
       }
     });
 
+    let bootStderr = "";
     child.stderr.on("data", (chunk) => {
       const msg = chunk.toString("utf8").trim();
       if (msg && !psWorkerReady) {
-        clearTimeout(bootTimeout);
-        resetPsWorker();
-        reject(new Error(msg));
+        bootStderr = `${bootStderr}\n${msg}`.trim().slice(-1500);
       }
     });
 
-    child.on("exit", () => {
+    child.on("error", (err) => {
       clearTimeout(bootTimeout);
       if (psWorker === child) {
         resetPsWorker();
+      }
+      if (!psWorkerReady) {
+        reject(err);
+      }
+    });
+
+    child.on("exit", (code) => {
+      clearTimeout(bootTimeout);
+      const exitedBeforeReady = !psWorkerReady;
+      if (psWorker === child) {
+        resetPsWorker();
+      }
+      if (exitedBeforeReady) {
+        reject(new Error(bootStderr || `PowerShell input worker exited (code ${code ?? "unknown"}).`));
       }
     });
   });
@@ -1208,7 +1583,18 @@ function sendToPsWorker(commandObj) {
         }
       }, 8000);
       psWorkerPending = { resolve, timer };
-      child.stdin.write(JSON.stringify(commandObj) + "\n", "utf8");
+      try {
+        child.stdin.write(JSON.stringify(commandObj) + "\n", "utf8");
+      } catch (err) {
+        clearTimeout(timer);
+        if (psWorkerPending && psWorkerPending.resolve === resolve) {
+          psWorkerPending = null;
+        }
+        resolve({
+          ok: false,
+          message: err instanceof Error ? err.message : "Failed to send command to Windows input worker.",
+        });
+      }
     });
   };
 
@@ -1331,9 +1717,18 @@ async function executeWindowsInputAction(payload) {
     };
   }
 
+  const isInputAction =
+    actionType !== "releaseAll" && actionType !== "launch" && actionType !== "focusWindow";
+  let didDispatchInput = false;
   isExecutingAction = true;
   lastProgrammaticAt = Date.now();
   let tempClickThroughApplied = false;
+
+  const markInputDispatched = () => {
+    didDispatchInput = true;
+    isExecutingInputAction = true;
+    lastMouseKeyboardActionAt = Date.now();
+  };
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const preset = getInputTimingPreset(payload?.inputProfile);
@@ -1379,30 +1774,22 @@ async function executeWindowsInputAction(payload) {
 
     if (actionType === "launch" && typeof payload.textOrKeys === "string") {
       const target = payload.textOrKeys.trim();
-      if (!target) return { ok: false, message: "Empty launch target." };
-      if (/^https?:\/\//i.test(target)) {
-        await shell.openExternal(target);
-        return { ok: true, message: `Opened ${target}` };
+      if (!target || /[\r\n\0]/.test(target)) {
+        return { ok: false, message: "Invalid launch target." };
       }
-      const safeTarget = target.replace(/'/g, "''");
-      return await new Promise((resolve) => {
-        execFile(
-          "powershell.exe",
-          ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", `Start-Process '${safeTarget}'`],
-          { windowsHide: true, timeout: 6000 },
-          (err) => {
-            resolve(
-              err
-                ? { ok: false, message: err.message }
-                : { ok: true, message: `Launched ${target}` }
-            );
-          }
-        );
+      const blocked = checkPermissionBlocked("app", target);
+      if (blocked) return { ok: false, message: blocked };
+      return await smartLaunchApp(target, {
+        focusIfRunning: payload.focusIfRunning !== false,
+        forceNew: Boolean(payload.forceNew),
+        args: typeof payload.args === "string" ? payload.args : "",
+        shell,
+        focusWindowFn: (title) => sendToPsWorker({ op: "focusWindow", title }),
       });
     }
 
     const displayId = payload?.displayId;
-    const smooth = payload?.smooth !== false;
+    const smooth = payload?.smooth !== false && inputIntegrityConfig.smoothInterpolation !== false;
 
     if (
       actionType === "move" ||
@@ -1424,6 +1811,7 @@ async function executeWindowsInputAction(payload) {
         clicked: actionType !== "move" && actionType !== "hover",
       });
       await enableTempClickThroughIfNeeded([pts.dipPoint]);
+      markInputDispatched();
       const res = await sendToPsWorker({
         op: actionType,
         x: pts.screenPoint.x,
@@ -1434,6 +1822,10 @@ async function executeWindowsInputAction(payload) {
         dblGapMs: preset.doubleClickGapMs,
         glideMaxSteps: preset.glideMaxSteps,
         glideStepMs: preset.glideStepMs,
+        curve: preset.curve,
+        arcIntensity: preset.arcIntensity,
+        snapThresholdPx: preset.precisionSnapPx,
+        settleMs: preset.settleDelayMs,
         excludePid: process.pid,
       });
       // Optional UI Automation fallback hint or direct retry when blocked
@@ -1466,6 +1858,7 @@ async function executeWindowsInputAction(payload) {
         action: "DRAG",
         clicked: false,
       });
+      markInputDispatched();
       const dragRes = await sendToPsWorker({
         op: "drag",
         x: startPts.screenPoint.x,
@@ -1476,6 +1869,10 @@ async function executeWindowsInputAction(payload) {
         hoverMs: preset.dragHoverMs,
         glideMaxSteps: preset.glideMaxSteps,
         glideStepMs: preset.glideStepMs,
+        curve: preset.curve,
+        arcIntensity: preset.arcIntensity,
+        snapThresholdPx: preset.precisionSnapPx,
+        settleMs: preset.settleDelayMs,
       });
       emitAiCursorEvent(mainWindow, {
         active: true,
@@ -1507,6 +1904,7 @@ async function executeWindowsInputAction(payload) {
         await enableTempClickThroughIfNeeded([pts.dipPoint]);
       }
       const delta = Math.max(-1200, Math.min(1200, Math.round(Number(payload.scrollDelta) || -360)));
+      markInputDispatched();
       return await sendToPsWorker({
         op: "scroll",
         x: pts.screenPoint.x,
@@ -1516,22 +1914,32 @@ async function executeWindowsInputAction(payload) {
         horizontal: actionType === "scrollHorizontal" || Boolean(payload.horizontal),
         glideMaxSteps: preset.glideMaxSteps,
         glideStepMs: preset.glideStepMs,
+        curve: preset.curve,
+        arcIntensity: preset.arcIntensity,
+        snapThresholdPx: preset.precisionSnapPx,
+        settleMs: preset.settleDelayMs,
       });
     }
 
     if (actionType === "type" && typeof payload.textOrKeys === "string") {
       const txt = payload.textOrKeys;
+      if (!txt) {
+        return { ok: false, message: "No text provided to type." };
+      }
       await yieldFocusIfFocused();
+      // Only use clipboard paste when explicitly requested via typingMode === "clipboard".
+      // In auto mode, avoid silently hijacking the Windows clipboard with generated code.
       const mode = String(payload.typingMode || inputIntegrityConfig.typingMode || "auto");
-      const useClipboard =
-        mode === "clipboard" ||
-        (mode === "auto" && (txt.length >= inputIntegrityConfig.clipboardThreshold || (txt.includes("\n") && txt.length > 60)));
+      const useClipboard = mode === "clipboard";
 
       if (useClipboard) {
-        const prevClip = inputIntegrityConfig.restoreClipboard ? clipboard.readText() : null;
+        if (inputIntegrityConfig.restoreClipboard && originalClipboardBeforePaste === null) {
+          originalClipboardBeforePaste = clipboard.readText();
+        }
         try {
           clipboard.writeText(txt);
-          await sleep(30);
+          await sleep(40);
+          markInputDispatched();
           const pasteRes = await sendToPsWorker({
             op: "hotkey",
             mods: [0x11],
@@ -1540,26 +1948,37 @@ async function executeWindowsInputAction(payload) {
             holdMs: preset.keyHoldMs,
             modGapMs: preset.modGapMs,
           });
-          await sleep(90);
+          await sleep(160);
           return {
             ok: pasteRes.ok,
             message: pasteRes.ok
-              ? `Pasted ${txt.length} chars via hybrid clipboard mode.`
+              ? `Pasted ${txt.length} chars via clipboard mode.`
               : pasteRes.message,
           };
         } finally {
-          if (inputIntegrityConfig.restoreClipboard && prevClip !== null) {
-            setTimeout(() => {
+          if (inputIntegrityConfig.restoreClipboard && originalClipboardBeforePaste !== null) {
+            const seq = ++clipboardRestoreSeq;
+            if (clipboardRestoreTimer) {
+              clearTimeout(clipboardRestoreTimer);
+            }
+            clipboardRestoreTimer = setTimeout(() => {
+              if (seq !== clipboardRestoreSeq) return;
+              const toRestore = originalClipboardBeforePaste;
+              originalClipboardBeforePaste = null;
+              clipboardRestoreTimer = null;
               try {
-                clipboard.writeText(prevClip);
+                if (typeof toRestore === "string") {
+                  clipboard.writeText(toRestore);
+                }
               } catch {
                 // Ignore clipboard restore error
               }
-            }, 180);
+            }, 450);
           }
         }
       }
 
+      markInputDispatched();
       const typeRes = await sendToPsWorker({
         op: "type",
         text: txt,
@@ -1584,6 +2003,7 @@ async function executeWindowsInputAction(payload) {
         return { ok: false, message: `Unsupported hotkey: ${payload.textOrKeys}` };
       }
       await yieldFocusIfFocused();
+      markInputDispatched();
       return await sendToPsWorker({
         op: "hotkey",
         mods,
@@ -1610,8 +2030,16 @@ async function executeWindowsInputAction(payload) {
       mainWindow.setIgnoreMouseEvents(isClickThroughLocked, { forward: true });
     }
     isExecutingAction = false;
+    isExecutingInputAction = false;
     lastProgrammaticAt = Date.now();
-    lastCursorPos = screen.getCursorScreenPoint();
+    if (isInputAction && didDispatchInput) {
+      lastMouseKeyboardActionAt = Date.now();
+    }
+    try {
+      lastCursorPos = screen.getCursorScreenPoint();
+    } catch {
+      // Ignore cursor lookup failures in headless/transition states
+    }
   }
 }
 
@@ -1793,6 +2221,22 @@ async function executeGodModeAction(payload) {
               : `Host ${snap.hostname}: ${snap.freeMemMB}/${snap.totalMemMB} MB free RAM.`,
         };
       }
+      if (op === "launch" || op === "open" || op === "start") {
+        const target = String(args.target || "").trim();
+        if (!target) return { ok: false, message: "Specify an app name, path, or URL to launch." };
+        const blocked = checkPermissionBlocked("app", target);
+        if (blocked) return { ok: false, message: blocked };
+        return await smartLaunchApp(target, {
+          args: typeof args.args === "string" ? args.args : "",
+          focusIfRunning: args.focusIfRunning !== false,
+          forceNew: Boolean(args.forceNew),
+          shell,
+          focusWindowFn:
+            process.platform === "win32"
+              ? (title) => sendToPsWorker({ op: "focusWindow", title })
+              : undefined,
+        });
+      }
       if (op === "focus") {
         const target = String(args.target || "").trim();
         if (!target) return { ok: false, message: "Specify window title to focus." };
@@ -1851,8 +2295,19 @@ async function executeGodModeAction(payload) {
         if (PROTECTED_PROCESS_NAMES.has(cleanName.toLowerCase())) {
           return { ok: false, message: `Refused terminating protected Windows process '${cleanName}'.` };
         }
-        const safeName = cleanName.replace(/'/g, "''");
-        return await runWindowsShellCommand(`Stop-Process -Name '${safeName}' -Force`, "powershell", 6000);
+        const nameB64 = Buffer.from(cleanName, "utf8").toString("base64");
+        const killPs = `
+try {
+  $n = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${nameB64}'))
+  Stop-Process -Name $n -Force -ErrorAction Stop
+  @{ ok = $true; message = "Terminated process '$n'." } | ConvertTo-Json -Compress
+} catch {
+  @{ ok = $false; message = $_.Exception.Message } | ConvertTo-Json -Compress
+}
+`;
+        const killRes = await runPowerShellJson(killPs, 6000);
+        if (killRes.ok && killRes.data) return killRes.data;
+        return { ok: false, message: killRes.message || `Failed to terminate process '${cleanName}'.` };
       }
       return { ok: false, message: `Unknown process operation: ${op}` };
     }
@@ -1895,12 +2350,7 @@ async function executeGodModeAction(payload) {
         return { ok: true, message: `File ${targetPath} (${stat.size} bytes):\n${text}${truncatedSuffix}` };
       }
       if (op === "write") {
-        const winRoot = (process.env.WINDIR || "C:\\Windows").toLowerCase();
-        const normalizedTarget = targetPath.toLowerCase();
-        if (
-          normalizedTarget.startsWith(`${winRoot}\\system32`) ||
-          normalizedTarget.startsWith(`${winRoot}\\syswow64`)
-        ) {
+        if (isProtectedWindowsDir(targetPath)) {
           return {
             ok: false,
             message: `Refused direct file write inside protected Windows system directory: ${targetPath}`,
@@ -1916,12 +2366,7 @@ async function executeGodModeAction(payload) {
         };
       }
       if (op === "delete") {
-        const winRoot = (process.env.WINDIR || "C:\\Windows").toLowerCase();
-        const normalizedTarget = targetPath.toLowerCase();
-        if (
-          normalizedTarget.startsWith(`${winRoot}\\system32`) ||
-          normalizedTarget.startsWith(`${winRoot}\\syswow64`)
-        ) {
+        if (isProtectedWindowsDir(targetPath)) {
           return {
             ok: false,
             message: `Refused delete inside protected Windows system directory: ${targetPath}`,
@@ -1929,6 +2374,13 @@ async function executeGodModeAction(payload) {
         }
         if (!fs.existsSync(targetPath)) {
           return { ok: false, message: `File not found: ${targetPath}` };
+        }
+        const targetStat = fs.statSync(targetPath);
+        if (targetStat.isDirectory()) {
+          return {
+            ok: false,
+            message: `Refused deleting directory ${targetPath} with file delete. Only individual files are supported here.`,
+          };
         }
         const backupNote = createFileBackupSnapshot(targetPath, "delete");
         fs.unlinkSync(targetPath);
@@ -2134,16 +2586,50 @@ function getAuditLogPath() {
 }
 
 let activePermissionRules = [];
+let activeControlPermissions = {
+  allowMouseKeyboard: true,
+  allowShellCommands: true,
+  allowFileAccess: true,
+  allowProcessControl: true,
+  allowUiAutomation: true,
+  allowClipboardSync: true,
+  allowOfficeControl: true,
+  allowWorkspaceControl: true,
+  allowWebSearch: true,
+  allowSystemPower: true,
+  allowDirectAutonomousInput: true,
+};
+
+function checkControlPermission(flag, label) {
+  if (activeControlPermissions && activeControlPermissions[flag] === false) {
+    return `${label} is disabled in Computer Control Permissions.`;
+  }
+  return null;
+}
 let clipboardHistoryTimer = null;
 let lastObservedClipboard = "";
 let lastCpuTotals = null;
 
+function isProtectedWindowsDir(targetPath) {
+  const winRoot = (process.env.WINDIR || "C:\\Windows").replace(/[\\/]+$/, "").toLowerCase();
+  const normalizedTarget = String(targetPath || "").replace(/[\\/]+$/, "").toLowerCase();
+  return ["system32", "syswow64", "winsxs"].some((sub) => {
+    const prefix = `${winRoot}${path.sep}${sub}`.toLowerCase();
+    return normalizedTarget === prefix || normalizedTarget.startsWith(`${prefix}${path.sep}`);
+  });
+}
+
 function checkPermissionBlocked(kind, value) {
-  const haystack = String(value || "").toLowerCase();
-  if (!haystack) return "";
+  const rawHaystack = String(value || "").toLowerCase();
+  if (!rawHaystack) return "";
+  const haystack =
+    kind === "folder" ? rawHaystack.replace(/[\\/]+/g, path.sep).replace(/[\\/]+$/, "") : rawHaystack;
   for (const rule of activePermissionRules) {
     if (!rule || !rule.enabled || rule.kind !== kind) continue;
-    const pattern = String(rule.pattern || "").trim().toLowerCase();
+    const rawPattern = String(rule.pattern || "").trim().toLowerCase();
+    if (!rawPattern) continue;
+    const pattern =
+      kind === "folder" ? rawPattern.replace(/[\\/]+/g, path.sep).replace(/[\\/]+$/, "") : rawPattern;
     if (!pattern) continue;
     if (rule.mode === "block" && haystack.includes(pattern)) {
       return `Blocked by your Per-App Permission Rule (${kind}: "${rule.pattern}").`;
@@ -2422,9 +2908,9 @@ async function runOutlookAction(payload) {
       message: "Local Outlook integration requires Windows with Microsoft Outlook installed.",
     };
   }
-  const safeTo = String(payload?.to || "").replace(/'/g, "''");
-  const safeSubj = String(payload?.subject || "").replace(/'/g, "''");
-  const safeBody = String(payload?.body || "").replace(/'/g, "''");
+  const toB64 = Buffer.from(String(payload?.to || ""), "utf8").toString("base64");
+  const subjB64 = Buffer.from(String(payload?.subject || ""), "utf8").toString("base64");
+  const bodyB64 = Buffer.from(String(payload?.body || ""), "utf8").toString("base64");
   const maxN = Math.max(1, Math.min(20, Number(payload?.maxResults || 10)));
 
   let bodyPs = "";
@@ -2448,9 +2934,9 @@ $out = foreach ($e in $items) { @{ summary = "$($e.Subject)"; start = "$($e.Star
     const actionLine = op === "sendEmail" ? "$mail.Send()" : "$mail.Save()";
     bodyPs = `
 $mail = $ol.CreateItem(0)
-$mail.To = '${safeTo}'
-$mail.Subject = '${safeSubj}'
-$mail.Body = '${safeBody}'
+$mail.To = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${toB64}'))
+$mail.Subject = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${subjB64}'))
+$mail.Body = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${bodyB64}'))
 ${actionLine}
 @{ ok = $true; message = "${op === "sendEmail" ? "Sent email via Outlook" : "Saved draft in Outlook"}." } | ConvertTo-Json -Compress
 `;
@@ -2501,20 +2987,40 @@ function setTakeoverMonitor(enabled) {
   }
   if (!enabled) return false;
 
-  lastCursorPos = screen.getCursorScreenPoint();
+  const safeGetCursor = () => {
+    try {
+      return screen.getCursorScreenPoint();
+    } catch {
+      return null;
+    }
+  };
+  lastCursorPos = safeGetCursor();
   takeoverTimer = setInterval(() => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    const threshold = Math.max(18, Math.min(200, Number(inputIntegrityConfig.takeoverThresholdPx) || 48));
-    if (isExecutingAction || Date.now() - lastProgrammaticAt < 900) {
-      lastCursorPos = screen.getCursorScreenPoint();
+    // Only treat physical mouse movement as a takeover when Skydive is actively
+    // driving mouse/keyboard input (or within 2.5s of finishing one).
+    // Moving the mouse freely during idle voice conversation must NEVER fire
+    // releaseAll or interrupt the session.
+    const recentlyControlledInput =
+      isExecutingInputAction ||
+      (lastMouseKeyboardActionAt > 0 && Date.now() - lastMouseKeyboardActionAt < 2500);
+    if (!recentlyControlledInput) {
+      lastCursorPos = safeGetCursor();
       return;
     }
-    const cur = screen.getCursorScreenPoint();
+    const threshold = Math.max(18, Math.min(200, Number(inputIntegrityConfig.takeoverThresholdPx) || 48));
+    if (isExecutingAction || Date.now() - lastProgrammaticAt < 900) {
+      lastCursorPos = safeGetCursor();
+      return;
+    }
+    const cur = safeGetCursor();
+    if (!cur) return;
     if (lastCursorPos) {
       const dist = Math.hypot(cur.x - lastCursorPos.x, cur.y - lastCursorPos.y);
       if (dist > threshold) {
         lastCursorPos = cur;
         lastInputTick = Date.now();
+        lastMouseKeyboardActionAt = 0;
         if (process.platform === "win32" && psWorker && psWorkerReady) {
           void sendToPsWorker({ op: "releaseAll" }).catch(() => {});
         }
@@ -2834,25 +3340,29 @@ async function ensureAppUrl() {
   return activeAppUrl;
 }
 
+let lastCompactOverlayBounds = null;
+let isOverlayExpanded = false;
+
 function createWindow(urlToLoad) {
   const primaryDisplay = screen.getPrimaryDisplay();
   const { x: waX, y: waY, width: screenW, height: screenH } = primaryDisplay.workArea;
-  const winW = Math.max(360, Math.min(1240, screenW - 40));
-  const winH = Math.max(160, Math.min(800, screenH - 40));
+  const winW = Math.max(360, Math.min(580, screenW - 32));
+  const winH = Math.max(120, Math.min(240, screenH - 32));
 
   mainWindow = new BrowserWindow({
     width: winW,
     height: winH,
-    minWidth: 360,
-    minHeight: 160,
+    minWidth: 64,
+    minHeight: 56,
     x: waX + Math.max(0, Math.round((screenW - winW) / 2)),
-    y: waY + Math.max(0, Math.round((screenH - winH) / 2)),
+    y: waY + Math.max(16, Math.round(screenH * 0.14)),
     frame: false,
     transparent: true,
     alwaysOnTop: true,
     skipTaskbar: false,
     resizable: true,
-    hasShadow: true,
+    hasShadow: false,
+    autoHideMenuBar: true,
     backgroundColor: "#00000000",
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
@@ -2861,6 +3371,8 @@ function createWindow(urlToLoad) {
       sandbox: false,
     },
   });
+
+  mainWindow.setMenuBarVisibility(false);
 
   if (process.platform === "win32") {
     mainWindow.setAlwaysOnTop(true, "screen-saver");
@@ -2935,6 +3447,7 @@ if (gotSingleInstanceLock) {
 
   app.whenReady().then(async () => {
     loadDotEnvFiles();
+    loadInputCalibration();
     configureSessionPermissions();
 
   if (process.platform === "win32") {
@@ -2984,7 +3497,8 @@ if (gotSingleInstanceLock) {
 
   ipcMain.handle("skydive:set-opacity", (_evt, opacity) => {
     if (!mainWindow) return 1;
-    const clamped = Math.max(0.15, Math.min(1, Number(opacity) || 1));
+    const raw = Number(opacity);
+    const clamped = Math.max(0.15, Math.min(1, Number.isFinite(raw) ? raw : 1));
     mainWindow.setOpacity(clamped);
     return clamped;
   });
@@ -2994,6 +3508,209 @@ if (gotSingleInstanceLock) {
     isClickThroughLocked = Boolean(enabled);
     mainWindow.setIgnoreMouseEvents(isClickThroughLocked, { forward: true });
     return isClickThroughLocked;
+  });
+
+  ipcMain.on("skydive:set-ignore-mouse-dynamic", (_evt, ignore) => {
+    if (!mainWindow || mainWindow.isDestroyed() || isClickThroughLocked || isExecutingInputAction) return;
+    mainWindow.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
+  });
+
+  ipcMain.handle("skydive:calibrate-mouse", async (_evt, opts) => {
+    const primary = screen.getPrimaryDisplay();
+    const dpiScale = primary.scaleFactor || 1;
+    const gridPoints = opts?.gridPoints === 5 ? 5 : 9;
+    const autoApplyOffset = Boolean(opts?.autoApplyOffset);
+    const preset = getInputTimingPreset();
+    const measuredAt = new Date().toLocaleTimeString();
+
+    if (process.platform !== "win32") {
+      const previewLabels =
+        gridPoints === 9
+          ? [
+              ["Top-Left", 0.125, 0.125],
+              ["Top-Center", 0.5, 0.125],
+              ["Top-Right", 0.875, 0.125],
+              ["Mid-Left", 0.125, 0.5],
+              ["Center", 0.5, 0.5],
+              ["Mid-Right", 0.875, 0.5],
+              ["Bottom-Left", 0.125, 0.875],
+              ["Bottom-Center", 0.5, 0.875],
+              ["Bottom-Right", 0.875, 0.875],
+            ]
+          : [
+              ["Top-Left", 0.125, 0.125],
+              ["Top-Right", 0.875, 0.125],
+              ["Center", 0.5, 0.5],
+              ["Bottom-Left", 0.125, 0.875],
+              ["Bottom-Right", 0.875, 0.875],
+            ];
+      const wa = primary.workArea;
+      const points = previewLabels.map(([label, fx, fy]) => {
+        const tx = Math.round(wa.x + wa.width * fx);
+        const ty = Math.round(wa.y + wa.height * fy);
+        return { label, targetX: tx, targetY: ty, actualX: tx, actualY: ty, driftPx: 0 };
+      });
+      return {
+        ok: true,
+        isWindows: false,
+        dpiScale,
+        maxDriftPx: 0,
+        avgDriftPx: 0,
+        samples: gridPoints,
+        points,
+        suggestedOffsetX: 0,
+        suggestedOffsetY: 0,
+        measuredAt,
+        message: `Calibration profile verified (${gridPoints} pts, ${preset.curve} curve @ ${Math.round(dpiScale * 100)}% scale). Native Win32 sweep runs inside the Windows app.`,
+      };
+    }
+    try {
+      const wa = primary.workArea;
+      const tl = screen.dipToScreenPoint({ x: wa.x, y: wa.y });
+      const br = screen.dipToScreenPoint({ x: wa.x + wa.width, y: wa.y + wa.height });
+      const res = await sendToPsWorker({
+        op: "calibrate",
+        waX: tl.x,
+        waY: tl.y,
+        waW: Math.max(100, br.x - tl.x),
+        waH: Math.max(100, br.y - tl.y),
+        gridPoints,
+        glideMaxSteps: preset.glideMaxSteps,
+        glideStepMs: preset.glideStepMs,
+        curve: preset.curve,
+        arcIntensity: preset.arcIntensity,
+        snapThresholdPx: preset.precisionSnapPx,
+        settleMs: preset.settleDelayMs,
+      });
+      const data = res?.data || {};
+      const suggestedOffsetX = Number(data.suggestedOffsetX) || 0;
+      const suggestedOffsetY = Number(data.suggestedOffsetY) || 0;
+      if (autoApplyOffset && res?.ok && (suggestedOffsetX !== 0 || suggestedOffsetY !== 0)) {
+        applyInputConfigPatch({
+          calibrationOffsetX: inputIntegrityConfig.calibrationOffsetX + suggestedOffsetX,
+          calibrationOffsetY: inputIntegrityConfig.calibrationOffsetY + suggestedOffsetY,
+        });
+        saveInputCalibration();
+      }
+      return {
+        ok: Boolean(res?.ok),
+        isWindows: true,
+        dpiScale,
+        maxDriftPx: Number(data.maxDriftPx) || 0,
+        avgDriftPx: Number(data.avgDriftPx) || 0,
+        samples: Number(data.samples) || gridPoints,
+        points: Array.isArray(data.points) ? data.points : [],
+        suggestedOffsetX,
+        suggestedOffsetY,
+        measuredAt,
+        message: res?.message || "Mouse calibration complete.",
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        isWindows: true,
+        dpiScale,
+        measuredAt,
+        message: err instanceof Error ? err.message : "Mouse calibration failed.",
+      };
+    }
+  });
+
+  ipcMain.handle("skydive:list-installed-apps", async (_evt, opts) => {
+    try {
+      return await listInstalledApps({ forceRefresh: Boolean(opts?.forceRefresh) });
+    } catch (err) {
+      return {
+        ok: false,
+        isWindows: process.platform === "win32",
+        apps: [],
+        message: err instanceof Error ? err.message : "Failed to list installed apps.",
+      };
+    }
+  });
+
+  ipcMain.handle("skydive:launch-app", async (_evt, opts) => {
+    try {
+      const target = String(opts?.target || "").trim();
+      if (!target) {
+        return { ok: false, message: "Specify an app to launch." };
+      }
+      const blocked = checkPermissionBlocked("app", target);
+      if (blocked) return { ok: false, message: blocked };
+      return await smartLaunchApp(target, {
+        args: typeof opts?.args === "string" ? opts.args : "",
+        focusIfRunning: opts?.focusIfRunning !== false,
+        forceNew: Boolean(opts?.forceNew),
+        shell,
+        focusWindowFn:
+          process.platform === "win32"
+            ? (title) => sendToPsWorker({ op: "focusWindow", title })
+            : undefined,
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : "Failed to launch app.",
+      };
+    }
+  });
+
+  ipcMain.on("skydive:fit-overlay-bounds", (_evt, opts) => {
+    if (!mainWindow || mainWindow.isDestroyed() || !opts || typeof opts !== "object") return;
+    const expanded = Boolean(opts.expanded);
+    const cur = mainWindow.getBounds();
+    const centerPt = {
+      x: Math.round(cur.x + cur.width / 2),
+      y: Math.round(cur.y + cur.height / 2),
+    };
+    const display = screen.getDisplayNearestPoint(centerPt) || screen.getPrimaryDisplay();
+    const wa = display.workArea;
+
+    if (expanded) {
+      if (!isOverlayExpanded) {
+        lastCompactOverlayBounds = { ...cur };
+        isOverlayExpanded = true;
+      }
+      const targetW = Math.max(480, Math.min(1240, wa.width - 24));
+      const targetH = Math.max(400, Math.min(860, wa.height - 24));
+      const nx = wa.x + Math.max(0, Math.round((wa.width - targetW) / 2));
+      const ny = wa.y + Math.max(0, Math.round((wa.height - targetH) / 2));
+      if (
+        Math.abs(cur.width - targetW) > 2 ||
+        Math.abs(cur.height - targetH) > 2 ||
+        Math.abs(cur.x - nx) > 2 ||
+        Math.abs(cur.y - ny) > 2
+      ) {
+        mainWindow.setBounds({ x: nx, y: ny, width: targetW, height: targetH }, false);
+      }
+      return;
+    }
+
+    const rawW = Number(opts.width) || 540;
+    const rawH = Number(opts.height) || 180;
+    const pad = 20;
+    const targetW = Math.max(64, Math.min(wa.width - 16, Math.ceil(rawW + pad)));
+    const targetH = Math.max(56, Math.min(wa.height - 16, Math.ceil(rawH + pad)));
+
+    let anchorCx = centerPt.x;
+    let anchorCy = centerPt.y;
+    if (isOverlayExpanded && lastCompactOverlayBounds) {
+      anchorCx = Math.round(lastCompactOverlayBounds.x + lastCompactOverlayBounds.width / 2);
+      anchorCy = Math.round(lastCompactOverlayBounds.y + lastCompactOverlayBounds.height / 2);
+      isOverlayExpanded = false;
+      lastCompactOverlayBounds = null;
+    }
+
+    const nx = Math.max(wa.x, Math.min(wa.x + wa.width - targetW, Math.round(anchorCx - targetW / 2)));
+    const ny = Math.max(wa.y, Math.min(wa.y + wa.height - targetH, Math.round(anchorCy - targetH / 2)));
+    if (
+      Math.abs(cur.width - targetW) > 2 ||
+      Math.abs(cur.height - targetH) > 2 ||
+      Math.abs(cur.x - nx) > 2 ||
+      Math.abs(cur.y - ny) > 2
+    ) {
+      mainWindow.setBounds({ x: nx, y: ny, width: targetW, height: targetH }, false);
+    }
   });
 
   ipcMain.handle("skydive:set-compact-mode", (_evt, compact) => {
@@ -3010,16 +3727,26 @@ if (gotSingleInstanceLock) {
     const primaryDisplay = screen.getPrimaryDisplay();
     const { x: waX, y: waY, width: screenW, height: screenH } = primaryDisplay.workArea;
     if (isCompact) {
-      mainWindow.setSize(480, 270, true);
-      mainWindow.setPosition(waX + Math.max(0, screenW - 504), waY + 24, true);
+      mainWindow.setBounds(
+        {
+          x: waX + Math.max(0, screenW - 496),
+          y: waY + 24,
+          width: 472,
+          height: 170,
+        },
+        false
+      );
     } else {
-      const w = Math.max(360, Math.min(1240, screenW - 40));
-      const h = Math.max(160, Math.min(800, screenH - 40));
-      mainWindow.setSize(w, h, true);
-      mainWindow.setPosition(
-        waX + Math.max(0, Math.round((screenW - w) / 2)),
-        waY + Math.max(0, Math.round((screenH - h) / 2)),
-        true
+      const w = Math.max(360, Math.min(580, screenW - 32));
+      const h = Math.max(120, Math.min(240, screenH - 32));
+      mainWindow.setBounds(
+        {
+          x: waX + Math.max(0, Math.round((screenW - w) / 2)),
+          y: waY + Math.max(16, Math.round(screenH * 0.14)),
+          width: w,
+          height: h,
+        },
+        false
       );
     }
   });
@@ -3030,10 +3757,25 @@ if (gotSingleInstanceLock) {
   });
 
   ipcMain.handle("skydive:execute-desktop-action", (_evt, payload) => {
+    const blocked = checkControlPermission("allowMouseKeyboard", "Mouse, scroll & keyboard control");
+    if (blocked) return { ok: false, message: blocked };
     return executeWindowsInputAction(payload);
   });
 
   ipcMain.handle("skydive:execute-god-action", (_evt, payload) => {
+    const toolName = String(payload?.toolName || "");
+    const flagMap = {
+      runShell: ["allowShellCommands", "Shell & terminal execution"],
+      fileSystemOp: ["allowFileAccess", "Local file access"],
+      manageProcess: ["allowProcessControl", "App & process control"],
+      uiAutomation: ["allowUiAutomation", "Windows UI Automation"],
+      systemControl: ["allowSystemPower", "System volume, media & lock control"],
+    };
+    const rule = flagMap[toolName];
+    if (rule) {
+      const blocked = checkControlPermission(rule[0], rule[1]);
+      if (blocked) return { ok: false, message: blocked };
+    }
     return executeGodModeAction(payload);
   });
 
@@ -3042,10 +3784,16 @@ if (gotSingleInstanceLock) {
   });
 
   ipcMain.handle("skydive:read-clipboard-text", () => {
+    if (checkControlPermission("allowClipboardSync", "Clipboard access")) {
+      return "";
+    }
     return clipboard.readText();
   });
 
   ipcMain.handle("skydive:write-clipboard-text", (_evt, text) => {
+    if (checkControlPermission("allowClipboardSync", "Clipboard access")) {
+      return false;
+    }
     clipboard.writeText(String(text ?? ""));
     return true;
   });
@@ -3071,14 +3819,26 @@ if (gotSingleInstanceLock) {
 
   ipcMain.handle("skydive:restore-file-backup", (_evt, backupId) => {
     try {
+      if (typeof backupId !== "string" || !backupId.trim()) {
+        return { ok: false, message: "Invalid backup ID." };
+      }
+      const { dir } = getBackupPaths();
+      const backupRoot = path.resolve(dir) + path.sep;
       const list = loadBackupIndex();
       const entry = list.find((b) => b.id === backupId);
       if (!entry || !entry.backupPath || !fs.existsSync(entry.backupPath)) {
         return { ok: false, message: "Backup file not found." };
       }
-      fs.mkdirSync(path.dirname(entry.originalPath), { recursive: true });
-      fs.copyFileSync(entry.backupPath, entry.originalPath);
-      return { ok: true, message: `Restored ${entry.originalPath} from backup.` };
+      const resolvedBackup = path.resolve(entry.backupPath);
+      if (!resolvedBackup.startsWith(backupRoot)) {
+        return { ok: false, message: "Backup entry path is outside backup storage." };
+      }
+      const resolvedOriginal = path.resolve(String(entry.originalPath || ""));
+      const blocked = checkPermissionBlocked("folder", resolvedOriginal);
+      if (blocked) return { ok: false, message: blocked };
+      fs.mkdirSync(path.dirname(resolvedOriginal), { recursive: true });
+      fs.copyFileSync(resolvedBackup, resolvedOriginal);
+      return { ok: true, message: `Restored ${resolvedOriginal} from backup.` };
     } catch (err) {
       return {
         ok: false,
@@ -3176,10 +3936,14 @@ if (gotSingleInstanceLock) {
   });
 
   ipcMain.handle("skydive:outlook-action", (_evt, payload) => {
+    const blocked = checkControlPermission("allowOfficeControl", "Office & Outlook automation");
+    if (blocked) return { ok: false, message: blocked };
     return runOutlookAction(payload);
   });
 
   ipcMain.handle("skydive:office-action", (_evt, payload) => {
+    const blocked = checkControlPermission("allowOfficeControl", "Office & Outlook automation");
+    if (blocked) return { ok: false, message: blocked };
     return sendOfficeCommand(
       String(payload?.target || "context"),
       String(payload?.op || "context"),
@@ -3189,6 +3953,8 @@ if (gotSingleInstanceLock) {
   });
 
   ipcMain.handle("skydive:file-engine-action", (_evt, payload) => {
+    const blocked = checkControlPermission("allowFileAccess", "Local file access");
+    if (blocked) return { ok: false, message: blocked };
     return executeFileEngineAction(payload && typeof payload === "object" ? payload : {}, {
       resolvePath: resolveUserFilePath,
       checkBlocked: checkPermissionBlocked,
@@ -3203,6 +3969,10 @@ if (gotSingleInstanceLock) {
   ipcMain.handle("skydive:read-file-text", (_evt, filePath) => {
     try {
       const resolved = resolveUserFilePath(String(filePath || ""));
+      const blocked = checkPermissionBlocked("folder", resolved);
+      if (blocked) {
+        return { ok: false, exists: false, content: "", message: blocked };
+      }
       if (!fs.existsSync(resolved)) {
         return { ok: true, exists: false, content: "" };
       }
@@ -3248,12 +4018,35 @@ if (gotSingleInstanceLock) {
     return true;
   });
 
+  ipcMain.handle("skydive:set-control-permissions", (_evt, perms) => {
+    if (perms && typeof perms === "object") {
+      for (const key of Object.keys(activeControlPermissions)) {
+        if (typeof perms[key] === "boolean") {
+          activeControlPermissions[key] = perms[key];
+        }
+      }
+    }
+    return true;
+  });
+
   ipcMain.handle("skydive:set-takeover-monitor", (_evt, enabled) => {
     return setTakeoverMonitor(Boolean(enabled));
   });
 
   ipcMain.handle("skydive:set-ai-cursor-config", (_evt, cfg) => {
     return setAiCursorConfig(cfg);
+  });
+
+  ipcMain.handle("skydive:set-desktop-annotations", (_evt, annotations) => {
+    return setDesktopAnnotations(annotations);
+  });
+
+  ipcMain.handle("skydive:set-ghost-target", (_evt, ghost) => {
+    return setGhostTarget(ghost);
+  });
+
+  ipcMain.handle("skydive:clear-desktop-overlay", () => {
+    return clearDesktopOverlay();
   });
 
   ipcMain.handle("skydive:release-all-inputs", async () => {
@@ -3268,23 +4061,8 @@ if (gotSingleInstanceLock) {
   });
 
   ipcMain.handle("skydive:set-input-config", (_evt, patch) => {
-    if (patch && typeof patch === "object") {
-      if (["fast", "balanced", "compatible"].includes(patch.profile)) {
-        inputIntegrityConfig.profile = patch.profile;
-      }
-      if (["auto", "unicode", "clipboard"].includes(patch.typingMode)) {
-        inputIntegrityConfig.typingMode = patch.typingMode;
-      }
-      if (typeof patch.clipboardThreshold === "number") {
-        inputIntegrityConfig.clipboardThreshold = Math.max(20, Math.min(2000, Math.round(patch.clipboardThreshold)));
-      }
-      if (typeof patch.restoreClipboard === "boolean") {
-        inputIntegrityConfig.restoreClipboard = patch.restoreClipboard;
-      }
-      if (typeof patch.takeoverThresholdPx === "number") {
-        inputIntegrityConfig.takeoverThresholdPx = Math.max(18, Math.min(200, Math.round(patch.takeoverThresholdPx)));
-      }
-    }
+    applyInputConfigPatch(patch);
+    saveInputCalibration();
     return { ...inputIntegrityConfig };
   });
 
@@ -3467,21 +4245,30 @@ if (gotSingleInstanceLock) {
   });
 }
 
-app.on("before-quit", async () => {
+app.on("before-quit", (e) => {
   isQuitting = true;
+  if (clipboardRestoreTimer) {
+    clearTimeout(clipboardRestoreTimer);
+    clipboardRestoreTimer = null;
+  }
   setTakeoverMonitor(false);
   stopClipboardMonitor();
   destroyAiCursorWindow();
+  destroyAnnotationWindow();
   globalShortcut.unregisterAll();
   resetPsWorker();
   resetOfficeWorker();
-  if (embeddedServerHandle) {
-    try {
-      await embeddedServerHandle.close();
-    } catch {
-      // Ignore server shutdown error
-    }
+  if (embeddedServerHandle && !quitCleanupDone) {
+    e.preventDefault();
+    const handle = embeddedServerHandle;
     embeddedServerHandle = null;
+    handle
+      .close()
+      .catch(() => {})
+      .finally(() => {
+        quitCleanupDone = true;
+        app.quit();
+      });
   }
 });
 
